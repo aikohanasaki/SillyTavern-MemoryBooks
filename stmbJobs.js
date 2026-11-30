@@ -602,6 +602,8 @@ function normalizeJobInput(input = {}) {
         updatedAt: Date.now(),
         title: String(input.title || ''),
         detail: String(input.detail || ''),
+        // The detail a job was queued with; cancel and failure overwrite `detail`, and a retry restores this.
+        initialDetail: String(input.initialDetail ?? input.detail ?? ''),
         lorebookName: String(input.lorebookName || input.payload?.lorebookName || ''),
         range: input.range ? safeClone(input.range) : null,
         payload: input.payload ? safeClone(input.payload) : {},
@@ -1097,7 +1099,7 @@ function handlePanelClick(event) {
         enqueueStmbJob({
             ...retryInput,
             state: 'queued',
-            detail: record.job.detail,
+            detail: record.job.initialDetail || record.job.detail,
         });
         if (pausedEntry) {
             getHeldLanes(record.store).set(pausedLane, pausedEntry);

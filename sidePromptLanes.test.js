@@ -206,3 +206,17 @@ test('side prompts with automatic retry off pause immediately', async () => {
     await runs.finish('Status 21-30', new Error('timeout'));
     assert.equal(api.getCurrentStoreRows().find(row => row.title === 'Status 31-40').state, 'held');
 });
+
+test('a retried job shows its original detail, not the cancel or failure text', async () => {
+    const api = jobsHarness();
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob({ ...tracker('Assess', '61-70'), detail: 'Messages 61-70' });
+    const running = api.getCurrentStoreRows().find(row => row.title === 'Assess 61-70');
+    api.click('cancel-job', running.id);
+    await runs.finish('Assess 61-70', Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
+    const canceled = api.getCurrentStoreRows().find(row => row.state === 'canceled');
+    assert.equal(canceled.detail, 'Canceled');
+    api.click('retry-job', canceled.id);
+    const retried = api.getCurrentStoreRows().find(row => row.state === 'running');
+    assert.equal(retried.detail, 'Messages 61-70');
+});
