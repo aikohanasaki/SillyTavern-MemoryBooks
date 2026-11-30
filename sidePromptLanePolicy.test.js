@@ -3,7 +3,8 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getSidePromptLaneKey, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
+import { buildAutoRetryInput, getSidePromptLaneKey, laneFrontIndex, normalizeAutoRetryLimit, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
+import { buildRetryJobInput } from './stmbJobRetryPolicy.js';
 
 const sp = (id, title, book = 'Book') => ({ id, type: 'sidePrompt', payload: { lorebookName: book, unifiedTitle: title } });
 const mem = id => ({ id, type: 'memory', payload: {} });
@@ -54,4 +55,35 @@ test('takeLaneJobs removes only that lane and keeps order', () => {
     const { held, remaining } = takeLaneJobs(queue, getSidePromptLaneKey(queue[0]));
     assert.deepEqual(ids(held), ['s31', 's41']);
     assert.deepEqual(ids(remaining), ['p31']);
+});
+
+test('a job waiting to retry keeps its lane busy but not other lanes', () => {
+    const waiting = { ...sp('s21', 'Status'), notBefore: 2000 };
+    const queue = [waiting, sp('s31', 'Status'), sp('p21', 'Plot')];
+    assert.deepEqual(ids(selectStartableJobs(queue, [], { ...options(3), now: 1000 })), ['p21']);
+    assert.deepEqual(ids(selectStartableJobs(queue, [], { ...options(3), now: 3000 })), ['s21', 'p21']);
+});
+
+test('automatic retries respect the side prompt limit', () => {
+    const failed = attempt => ({
+        ...sp('s', 'Status'), state: 'failed',
+        payload: { lorebookName: 'Book', unifiedTitle: 'Status', autoRetryAttempt: attempt, tpl: { settings: { autoRetryLimit: 2 } } },
+    });
+    const first = buildAutoRetryInput(failed(0), buildRetryJobInput, 1000);
+    assert.equal(first.payload.autoRetryAttempt, 1);
+    assert.ok(first.notBefore > 1000);
+    assert.equal(buildAutoRetryInput(failed(1), buildRetryJobInput, 1000).payload.autoRetryAttempt, 2);
+    assert.equal(buildAutoRetryInput(failed(2), buildRetryJobInput, 1000), null);
+    assert.equal(buildAutoRetryInput({ ...failed(0), state: 'blocked' }, buildRetryJobInput, 1000), null);
+    assert.equal(buildAutoRetryInput({ ...failed(0), state: 'canceled' }, buildRetryJobInput, 1000), null);
+});
+
+test('retry limit is clamped and a retry goes to the front of its lane', () => {
+    assert.equal(normalizeAutoRetryLimit(undefined), 0);
+    assert.equal(normalizeAutoRetryLimit(-3), 0);
+    assert.equal(normalizeAutoRetryLimit(99), 5);
+    assert.equal(normalizeAutoRetryLimit('2'), 2);
+    const queue = [sp('p31', 'Plot'), sp('s31', 'Status'), sp('s41', 'Status')];
+    assert.equal(laneFrontIndex(queue, sp('retry', 'Status')), 1);
+    assert.equal(laneFrontIndex(queue, sp('retry', 'Other')), 3);
 });

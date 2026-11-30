@@ -45,6 +45,7 @@ import {
     normalizeSidePromptSetKey,
 } from './sidePromptSetDefaults.js';
 import { normalizeMemoryAssistanceMode } from './clipReviewPolicy.js';
+import { AUTO_RETRY_MAX, normalizeAutoRetryLimit } from './sidePromptLanePolicy.js';
 
 const SIDE_PROMPT_CONTEXT_FOLLOW_CHAT = '__follow_chat__';
 const SIDE_PROMPT_SET_MODE_INHERIT = 'mode:inherit';
@@ -890,6 +891,7 @@ async function openEditTemplate(parentPopup, key) {
 
         // Lorebook entry settings (defaults with safe fallbacks)
         const prevMemCount = Number.isFinite(s.previousMemoriesCount) ? Number(s.previousMemoriesCount) : 0;
+        const autoRetryLimit = normalizeAutoRetryLimit(s.autoRetryLimit);
         const lb = (s && s.lorebook) || {};
         const lbMode = lb.constVectMode || 'link';
         const lbPosition = Number.isFinite(lb.position) ? Number(lb.position) : 0;
@@ -951,6 +953,14 @@ async function openEditTemplate(parentPopup, key) {
                     <input type="number" id="stmb-sp-edit-prev-mem-count" class="text_pole" min="0" max="7" step="1" value="${prevMemCount}">
                 </label>
                 <small class="opacity70p">${escapeHtml(translate('Number of previous memory entries to include before scene text (0 = none).', 'STMemoryBooks_PreviousMemoriesHelp'))}</small>
+            </div>
+
+            <div class="world_entry_form_control">
+                <label for="stmb-sp-edit-auto-retry">
+                    <h5>${escapeHtml(translate('Automatic retries for a failed run:', 'STMemoryBooks_SidePrompts_AutoRetryLabel'))}</h5>
+                    <input type="number" id="stmb-sp-edit-auto-retry" class="text_pole" min="0" max="${AUTO_RETRY_MAX}" step="1" value="${autoRetryLimit}">
+                </label>
+                <small class="opacity70p">${escapeHtml(translate('If a queued run of this side prompt fails, try it again up to this many times before pausing its later runs (0 = off). Needs the job queue.', 'STMemoryBooks_SidePrompts_AutoRetryHelp'))}</small>
             </div>
 
             ${buildAdditionalContextBlock({ idPrefix: 'stmb-sp-edit', settings: s, contextSettings })}
@@ -1184,6 +1194,7 @@ async function openEditTemplate(parentPopup, key) {
 
             const prevCountRaw = parseInt(dlg.querySelector('#stmb-sp-edit-prev-mem-count')?.value ?? '0', 10);
             settings.previousMemoriesCount = Number.isFinite(prevCountRaw) && prevCountRaw > 0 ? Math.min(prevCountRaw, 7) : 0;
+            settings.autoRetryLimit = normalizeAutoRetryLimit(parseInt(dlg.querySelector('#stmb-sp-edit-auto-retry')?.value ?? '0', 10));
             const additionalContextSettings = readAdditionalContextSettings(dlg, 'stmb-sp-edit');
             if (additionalContextSettings) {
                 settings.additionalContext = additionalContextSettings;
@@ -1387,6 +1398,13 @@ async function openNewTemplate(parentPopup) {
             </label>
             <small class="opacity70p">${escapeHtml(translate('Number of previous memory entries to include before scene text (0 = none).', 'STMemoryBooks_PreviousMemoriesHelp'))}</small>
         </div>
+        <div class="world_entry_form_control">
+            <label for="stmb-sp-new-auto-retry">
+                <h4>${escapeHtml(translate('Automatic retries for a failed run:', 'STMemoryBooks_SidePrompts_AutoRetryLabel'))}</h4>
+                <input type="number" id="stmb-sp-new-auto-retry" class="text_pole" min="0" max="${AUTO_RETRY_MAX}" step="1" value="0">
+            </label>
+            <small class="opacity70p">${escapeHtml(translate('If a queued run of this side prompt fails, try it again up to this many times before pausing its later runs (0 = off). Needs the job queue.', 'STMemoryBooks_SidePrompts_AutoRetryHelp'))}</small>
+        </div>
 
         ${buildAdditionalContextBlock({ idPrefix: 'stmb-sp-new', settings: {}, contextSettings })}
 
@@ -1531,6 +1549,7 @@ async function openNewTemplate(parentPopup) {
 
         const prevCountRaw = parseInt(dlg.querySelector('#stmb-sp-new-prev-mem-count')?.value ?? '0', 10);
         settings.previousMemoriesCount = Number.isFinite(prevCountRaw) && prevCountRaw > 0 ? Math.min(prevCountRaw, 7) : 0;
+        settings.autoRetryLimit = normalizeAutoRetryLimit(parseInt(dlg.querySelector('#stmb-sp-new-auto-retry')?.value ?? '0', 10));
         const additionalContextSettings = readAdditionalContextSettings(dlg, 'stmb-sp-new');
         if (additionalContextSettings) {
             settings.additionalContext = additionalContextSettings;

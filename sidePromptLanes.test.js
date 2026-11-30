@@ -26,7 +26,11 @@ function jobsHarness({ limit = 7 } = {}) {
         jobsEnabled = true;
         const click = (action, jobId) => handlePanelClick({ target: { closest: () => ({ dataset: { action, jobId } }) } });
         const store = () => jobStores.get(getStmbChatKey());
-        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows };
+        const runNow = () => {
+            for (const job of store().queue) job.notBefore = 0;
+            return runNextJob(getStmbChatKey());
+        };
+        return { enqueueStmbJob, registerStmbJobExecutor, click, store, getCurrentStoreRows, runNow };
     })()`, deps);
     return api;
 }
@@ -52,10 +56,10 @@ function controlledExecutor(api) {
     };
 }
 
-const tracker = (name, range) => ({
+const tracker = (name, range, autoRetryLimit = 0) => ({
     type: 'sidePrompt',
     title: `${name} ${range}`,
-    payload: { lorebookName: 'Book', unifiedTitle: name },
+    payload: { lorebookName: 'Book', unifiedTitle: name, tpl: { settings: { autoRetryLimit } } },
 });
 
 const rowStates = api => Object.fromEntries(api.getCurrentStoreRows().map(row => [row.title, row.state]));
@@ -152,4 +156,53 @@ test('dismissing finished jobs keeps the run that paused a tracker', async () =>
     const titles = api.getCurrentStoreRows().map(row => row.title);
     assert.ok(titles.includes('Status 21-30'));
     assert.ok(!titles.includes('Plot 21-30'));
+});
+
+test('a failed run retries itself before its later runs, then pauses when out of retries', async () => {
+    const api = jobsHarness({ limit: 3 });
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(tracker('Status', '21-30', 2));
+    api.enqueueStmbJob(tracker('Status', '31-40', 2));
+    api.enqueueStmbJob(tracker('Plot', '21-30'));
+
+    await runs.finish('Status 21-30', new Error('rate limited'));
+    // Waiting out the delay: Status stays blocked behind its retry, Plot is unaffected.
+    assert.deepEqual(runs.running(), ['Plot 21-30']);
+    const original = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30' && row.state === 'failed');
+    assert.equal(original.autoRetried, true);
+
+    await api.runNow();
+    assert.deepEqual(runs.running(), ['Plot 21-30', 'Status 21-30']);
+    await runs.finish('Status 21-30', new Error('rate limited'));
+    await api.runNow();
+    assert.deepEqual(runs.running(), ['Plot 21-30', 'Status 21-30']);
+    const second = api.getCurrentStoreRows().find(row => row.title === 'Status 21-30' && row.state === 'running');
+    assert.equal(second.autoRetryAttempt, 2);
+
+    // Out of retries: the lane pauses as before.
+    await runs.finish('Status 21-30', new Error('rate limited'));
+    await api.runNow();
+    assert.equal(api.getCurrentStoreRows().find(row => row.title === 'Status 31-40').state, 'held');
+    assert.ok(!runs.started.includes('Status 31-40'));
+});
+
+test('a successful automatic retry lets the later runs continue in order', async () => {
+    const api = jobsHarness();
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(tracker('Status', '21-30', 1));
+    api.enqueueStmbJob(tracker('Status', '31-40', 1));
+    await runs.finish('Status 21-30', new Error('timeout'));
+    await api.runNow();
+    await runs.finish('Status 21-30');
+    assert.deepEqual(runs.running(), ['Status 31-40']);
+    assert.deepEqual(runs.started, ['Status 21-30', 'Status 21-30', 'Status 31-40']);
+});
+
+test('side prompts with automatic retry off pause immediately', async () => {
+    const api = jobsHarness();
+    const runs = controlledExecutor(api);
+    api.enqueueStmbJob(tracker('Status', '21-30'));
+    api.enqueueStmbJob(tracker('Status', '31-40'));
+    await runs.finish('Status 21-30', new Error('timeout'));
+    assert.equal(api.getCurrentStoreRows().find(row => row.title === 'Status 31-40').state, 'held');
 });

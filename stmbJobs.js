@@ -23,7 +23,15 @@ import {
     buildRetryJobInput,
     collectCanceledAfterMemoryJobs,
 } from './stmbJobRetryPolicy.js';
-import { getSidePromptLaneKey, LANE_HOLD_STATES, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
+import {
+    buildAutoRetryInput,
+    getAutoRetryLimit,
+    getSidePromptLaneKey,
+    laneFrontIndex,
+    LANE_HOLD_STATES,
+    selectStartableJobs,
+    takeLaneJobs,
+} from './sidePromptLanePolicy.js';
 
 const MODULE_NAME = 'STMemoryBooks-Jobs';
 const TOP_INFO_BAR_ID = 'extensionTopBar';
@@ -399,6 +407,9 @@ function cloneJobForView(job = {}) {
         parentJobId: String(job.parentJobId || ''),
         parentJobOrder: normalizeParentJobOrder(job.parentJobOrder),
         heldBy: String(job.heldBy || ''),
+        autoRetryAttempt: Number(job.payload?.autoRetryAttempt || 0),
+        autoRetryLimit: getAutoRetryLimit(job),
+        autoRetried: job.autoRetried === true,
     };
 }
 
@@ -426,8 +437,25 @@ function finishJob(store, job, state, patch = {}) {
     store.runningJobs = getRunningJobs(store).filter(item => item.id !== job.id);
     store.recentHistory.unshift(job);
     trimRecentHistory(store);
-    holdLaneAfter(store, job);
+    if (!queueAutoRetry(store, job)) {
+        holdLaneAfter(store, job);
+    }
     touchStore(store);
+}
+
+/** Puts a failed side prompt run back at the front of its lane, if its side prompt allows it. */
+function queueAutoRetry(store, job) {
+    const input = buildAutoRetryInput(job, buildRetryJobInput, Date.now());
+    if (!input) return false;
+    const retryJob = normalizeJobInput({ ...input, chatRef: job.chatRef, chatKey: job.chatKey });
+    retryJob.notBefore = input.notBefore;
+    job.autoRetried = true;
+    store.queue.splice(laneFrontIndex(store.queue, retryJob), 0, retryJob);
+    const delay = Math.max(0, retryJob.notBefore - Date.now());
+    setTimeout(() => {
+        runNextJob(job.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+    }, delay + 50);
+    return true;
 }
 
 function trimRecentHistory(store) {
@@ -922,7 +950,8 @@ function renderStmbJobsUi() {
     }).map(job => {
         const canReview = job.state === 'needs_review' || job.state === 'awaiting_approval';
         const canCancel = ACTIVE_STATES.has(String(job.state)) && job.state !== 'needs_review';
-        const canRetry = ['failed', 'blocked', 'canceled'].includes(String(job.state));
+        // A run that already went back into the queue as an automatic retry is not retried again by hand.
+        const canRetry = ['failed', 'blocked', 'canceled'].includes(String(job.state)) && !job.autoRetried;
         const attrs = canReview ? ` data-action="open-approval" data-job-id="${escapeHtml(job.id)}" tabindex="0"` : '';
         const action = canCancel
             ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Cancel', 'Cancel'))}</button>`
@@ -939,7 +968,9 @@ function renderStmbJobsUi() {
             : '';
         const heldNote = job.state === 'held'
             ? tr('STMemoryBooks_Jobs_HeldNote', 'Waiting until an earlier run of this side prompt is retried, skipped, or canceled.')
-            : '';
+            : job.autoRetryAttempt > 0
+                ? tr('STMemoryBooks_Jobs_AutoRetryNote', 'Automatic retry {{attempt}} of {{limit}}', { attempt: job.autoRetryAttempt, limit: job.autoRetryLimit })
+                : '';
         const messageRange = formatMessageRange(job);
         return `
             <div class="stmb-jobs-row ${getStateToneClass(job)}"${attrs}>
@@ -1054,8 +1085,15 @@ function handlePanelClick(event) {
         const pausedEntry = pausedLane ? getHeldLanes(record.store).get(pausedLane) : null;
         if (pausedLane) getHeldLanes(record.store).delete(pausedLane);
         record.store.recentHistory = record.store.recentHistory.filter(job => !consumedIds.has(job.id));
+        const retryInput = retryPlan.retryInput;
+        if (retryInput.payload?.autoRetryAttempt) {
+            // A hand retry starts a fresh set of automatic retries.
+            retryInput.payload = { ...retryInput.payload, autoRetryAttempt: 0 };
+        }
+        delete retryInput.notBefore;
+        delete retryInput.autoRetried;
         enqueueStmbJob({
-            ...retryPlan.retryInput,
+            ...retryInput,
             state: 'queued',
             detail: record.job.detail,
         });
