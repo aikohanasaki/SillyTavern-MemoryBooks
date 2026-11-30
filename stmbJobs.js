@@ -57,7 +57,9 @@ function updateJobsSortButtons() {
             : tr('STMemoryBooks_SortUnsorted', 'unsorted')}`);
     }
 }
-const CONCURRENT_JOB_TYPES = new Set(['sidePrompt']);
+// Memory Assistance reviews only Clip entries and saves through the lorebook write lane, so it can run
+// beside side prompts; its own limit of 1 keeps its runs in order.
+const CONCURRENT_JOB_TYPES = new Set(['sidePrompt', 'memoryAssistance']);
 
 const jobStores = new Map();
 const jobExecutors = new Map();

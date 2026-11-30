@@ -35,7 +35,9 @@ export function getSidePromptLaneKey(job) {
  * - A concurrent job never starts beside a running non-concurrent job.
  * - A side prompt never starts while another run of the same lane is running or was picked;
  *   it is skipped (not a barrier), so other lanes queued behind it can still start.
- * - Each concurrent type is limited by limitFor(type).
+ * - Each concurrent type is limited by limitFor(type). A type at its limit is skipped, not a
+ *   barrier, so other concurrent types queued behind it can still start; every later job of that
+ *   type is skipped too, so each type keeps its own order.
  * - A job waiting for its notBefore time is skipped and keeps its lane busy, so later runs of
  *   that lane stay behind it.
  *
@@ -65,7 +67,7 @@ export function selectStartableJobs(queue = [], running = [], { isConcurrent, li
 
         const type = String(job?.type || '');
         const sameType = active.filter(item => String(item?.type || '') === type).length;
-        if (sameType >= limitFor(type)) break;
+        if (sameType >= limitFor(type)) continue;
 
         picked.push(job);
         active.push(job);

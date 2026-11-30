@@ -2014,7 +2014,7 @@ Use Retry All to restore the combined workflow; use Retry Memory when tracker wo
 
 ### Side Prompt lanes
 
-Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
+Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. Memory Assistance jobs run beside Side Prompts, one Memory Assistance job at a time, instead of waiting for every running Side Prompt to finish and holding back everything queued behind them. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
 
 When a lane run fails, is blocked, or is canceled while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
 

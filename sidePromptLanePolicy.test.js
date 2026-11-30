@@ -44,6 +44,18 @@ test('a memory job still runs alone and nothing passes it', () => {
     assert.deepEqual(ids(selectStartableJobs([mem('m')], [sp('a', 'A')], options(3))), []);
 });
 
+test('memory assistance runs beside side prompts, one at a time, without walling them off', () => {
+    const ma = id => ({ id, type: 'memoryAssistance', payload: {} });
+    const opts = {
+        isConcurrent: job => job.type === 'sidePrompt' || job.type === 'memoryAssistance',
+        limitFor: type => (type === 'sidePrompt' ? 6 : 1),
+    };
+    const queue = [sp('s1', 'Status'), sp('p1', 'Plot'), sp('a1', 'Assess'), ma('m1'), sp('s2', 'Status'), sp('p2', 'Plot'), ma('m2'), sp('x2', 'Extra')];
+    assert.deepEqual(ids(selectStartableJobs(queue, [], opts)), ['s1', 'p1', 'a1', 'm1', 'x2']);
+    // With the first memory assistance running, the second waits but side prompts behind it do not.
+    assert.deepEqual(ids(selectStartableJobs([ma('m2'), sp('s2', 'Status')], [ma('m1')], opts)), ['s2']);
+});
+
 test('side prompts without a lane keep the old behavior', () => {
     const loose = { id: 'x', type: 'sidePrompt', payload: {} };
     const loose2 = { id: 'y', type: 'sidePrompt', payload: {} };
