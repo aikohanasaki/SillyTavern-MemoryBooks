@@ -2012,6 +2012,18 @@ Retry scopes:
 
 Use Retry All to restore the combined workflow; use Retry Memory when tracker work should not run.
 
+### Side Prompt lanes
+
+Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
+
+When a lane run fails, is blocked, or is canceled while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
+
+- **Retry:** rerun it first, then continue the paused runs in order.
+- **Skip:** continue the paused runs without rerunning it.
+- **Cancel paused:** cancel the paused runs of that Side Prompt.
+
+New runs of a paused Side Prompt wait behind the paused runs. **Dismiss completed** keeps the run that paused a lane until it is retried, skipped, or its paused runs are canceled. Stop and chat rollback cancel paused runs along with the rest of the queue.
+
 Consolidation saves record a checkpoint in extension settings before writing each accepted summary. A summary and its source-disable changes are saved together. Retry checks the live Memory Book for the checkpoint marker before writing, so a confirmed summary is reused instead of duplicated. After a reload, **Consolidation recovery** in the extension menu lists unfinished checkpoints and offers **Resume** and **Review details**. A changed source, edited summary, duplicate marker, or unconfirmed save is marked **Needs Review** and is never replayed automatically; after checking the Memory Book, **Dismiss after review** removes the checkpoint notice without changing the book. This uses ST's settings and lorebook APIs; it does not provide a server transaction.
 
 Checkpoints store the accepted summary draft, generated keywords, source IDs and fingerprints, and save options in ST extension settings so a reload can resume the exact candidate. Keep settings backups as private as the Memory Books themselves.

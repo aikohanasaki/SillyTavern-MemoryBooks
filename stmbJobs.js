@@ -23,6 +23,7 @@ import {
     buildRetryJobInput,
     collectCanceledAfterMemoryJobs,
 } from './stmbJobRetryPolicy.js';
+import { getSidePromptLaneKey, LANE_HOLD_STATES, selectStartableJobs, takeLaneJobs } from './sidePromptLanePolicy.js';
 
 const MODULE_NAME = 'STMemoryBooks-Jobs';
 const TOP_INFO_BAR_ID = 'extensionTopBar';
@@ -288,6 +289,7 @@ function ensureStore(chatKey) {
             queue: [],
             runningJobs: [],
             recentHistory: [],
+            heldLanes: new Map(),
             runnerActive: false,
             lastUpdated: Date.now(),
         });
@@ -301,6 +303,78 @@ function getRunningJobs(store) {
     store.runningJobs = store.runningJob ? [store.runningJob] : [];
     delete store.runningJob;
     return store.runningJobs;
+}
+
+function getHeldLanes(store) {
+    if (!store) return new Map();
+    if (!(store.heldLanes instanceof Map)) store.heldLanes = new Map();
+    return store.heldLanes;
+}
+
+function getHeldJobs(store) {
+    return [...getHeldLanes(store).values()].flatMap(entry => entry.jobs);
+}
+
+function findHeldLaneForBlocker(store, jobId) {
+    const id = String(jobId || '');
+    if (!id) return '';
+    for (const [lane, entry] of getHeldLanes(store).entries()) {
+        if (entry.blockerId === id) return lane;
+    }
+    return '';
+}
+
+/**
+ * When a run of a side prompt lane does not complete, pause the later runs of that lane
+ * instead of letting them run on top of a missing report.
+ */
+function holdLaneAfter(store, job) {
+    const lane = getSidePromptLaneKey(job);
+    if (!lane || !LANE_HOLD_STATES.has(String(job.state || ''))) return;
+    const { held, remaining } = takeLaneJobs(store.queue, lane);
+    if (held.length === 0) return;
+    for (const heldJob of held) {
+        heldJob.state = 'held';
+        heldJob.heldBy = job.id;
+        heldJob.updatedAt = Date.now();
+    }
+    store.queue = remaining;
+    getHeldLanes(store).set(lane, { blockerId: job.id, jobs: held });
+}
+
+/** Moves a paused lane back into the queue, after anything already queued. */
+function releaseHeldLane(store, lane) {
+    const entry = getHeldLanes(store).get(lane);
+    if (!entry) return;
+    getHeldLanes(store).delete(lane);
+    for (const job of entry.jobs) {
+        job.state = 'queued';
+        delete job.heldBy;
+        job.updatedAt = Date.now();
+        store.queue.push(job);
+    }
+}
+
+function cancelHeldLane(store, lane) {
+    const entry = getHeldLanes(store).get(lane);
+    if (!entry) return 0;
+    getHeldLanes(store).delete(lane);
+    for (const job of entry.jobs) {
+        job.cancelled = true;
+        job.state = 'canceled';
+        delete job.heldBy;
+        job.finishedAt = Date.now();
+        store.recentHistory.unshift(job);
+    }
+    return entry.jobs.length;
+}
+
+function cancelAllHeldLanes(store) {
+    let count = 0;
+    for (const lane of [...getHeldLanes(store).keys()]) {
+        count += cancelHeldLane(store, lane);
+    }
+    return count;
 }
 
 function cloneJobForView(job = {}) {
@@ -324,6 +398,7 @@ function cloneJobForView(job = {}) {
         approvalRequest: job.approvalRequest ? safeClone(job.approvalRequest) : null,
         parentJobId: String(job.parentJobId || ''),
         parentJobOrder: normalizeParentJobOrder(job.parentJobOrder),
+        heldBy: String(job.heldBy || ''),
     };
 }
 
@@ -350,10 +425,20 @@ function finishJob(store, job, state, patch = {}) {
     Object.assign(job, patch);
     store.runningJobs = getRunningJobs(store).filter(item => item.id !== job.id);
     store.recentHistory.unshift(job);
-    if (store.recentHistory.length > RECENT_LIMIT) {
-        store.recentHistory.length = RECENT_LIMIT;
-    }
+    trimRecentHistory(store);
+    holdLaneAfter(store, job);
     touchStore(store);
+}
+
+function trimRecentHistory(store) {
+    if (store.recentHistory.length <= RECENT_LIMIT) return;
+    // Keep the run that paused a lane so it can still be retried, skipped, or canceled.
+    const blockers = new Set([...getHeldLanes(store).values()].map(entry => entry.blockerId));
+    const kept = store.recentHistory.slice(0, RECENT_LIMIT);
+    for (const job of store.recentHistory.slice(RECENT_LIMIT)) {
+        if (blockers.has(job.id)) kept.push(job);
+    }
+    store.recentHistory = kept;
 }
 
 function buildContext(store, job) {
@@ -404,23 +489,12 @@ function buildContext(store, job) {
     };
 }
 
-function canStartQueuedJob(store, job) {
-    if (!job) return false;
-    const runningJobs = getRunningJobs(store);
-    const jobType = String(job.type || '');
-    const isConcurrent = CONCURRENT_JOB_TYPES.has(jobType);
+function isConcurrentJob(job) {
+    return CONCURRENT_JOB_TYPES.has(String(job?.type || ''));
+}
 
-    if (!isConcurrent) {
-        return runningJobs.length === 0;
-    }
-
-    if (runningJobs.some(running => !CONCURRENT_JOB_TYPES.has(String(running.type || '')))) {
-        return false;
-    }
-
-    const runningSameType = runningJobs.filter(running => String(running.type || '') === jobType).length;
-    const limit = jobType === 'sidePrompt' ? getSidePromptJobLimit() : 1;
-    return runningSameType < limit;
+function getConcurrentJobLimit(type) {
+    return type === 'sidePrompt' ? getSidePromptJobLimit() : 1;
 }
 
 async function executeRunningJob(chatKey, store, job, executor) {
@@ -446,8 +520,8 @@ async function executeRunningJob(chatKey, store, job, executor) {
     }
 }
 
-function startQueuedJob(chatKey, store) {
-    const job = store.queue.shift();
+function startQueuedJob(chatKey, store, job) {
+    store.queue = store.queue.filter(item => item.id !== job.id);
     getRunningJobs(store).push(job);
     job.state = 'running';
     job.startedAt = Date.now();
@@ -471,8 +545,12 @@ async function runNextJob(chatKey) {
     }
     store.runnerActive = true;
     try {
-        while (store.queue.length > 0 && canStartQueuedJob(store, store.queue[0])) {
-            startQueuedJob(chatKey, store);
+        const startable = selectStartableJobs(store.queue, getRunningJobs(store), {
+            isConcurrent: isConcurrentJob,
+            limitFor: getConcurrentJobLimit,
+        });
+        for (const job of startable) {
+            startQueuedJob(chatKey, store, job);
         }
     } finally {
         store.runnerActive = false;
@@ -516,6 +594,15 @@ export function enqueueStmbJob(input = {}) {
     const job = normalizeJobInput(input);
     if (job.type === 'memory' && !job.payload?.resumeSavedMemory && guardPendingProgress(job.chatKey)) return null;
     const store = ensureStore(job.chatKey);
+    const heldLane = getHeldLanes(store).get(getSidePromptLaneKey(job));
+    if (heldLane) {
+        // An earlier run of this lane is paused; keep this run behind it.
+        job.state = 'held';
+        job.heldBy = heldLane.blockerId;
+        heldLane.jobs.push(job);
+        touchStore(store);
+        return cloneJobForView(job);
+    }
     store.queue.push(job);
     touchStore(store);
     runNextJob(job.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue kickoff failed`, error));
@@ -620,6 +707,7 @@ export function cancelAllStmbJobs(reason = 'stmb-stop') {
             captureCanceledAfterMemoryJobsForRetry(memoryJob, store.queue);
         }
         store.queue = [];
+        count += cancelAllHeldLanes(store);
         touchStore(store);
     }
     for (const [jobId, approval] of pendingApprovals.entries()) {
@@ -658,6 +746,7 @@ export function cancelStmbJobsForChat(chatKey = null, reason = 'stmb-chat-rollba
         captureCanceledAfterMemoryJobsForRetry(memoryJob, store.queue);
     }
     store.queue = [];
+    count += cancelAllHeldLanes(store);
     touchStore(store);
     return count;
 }
@@ -745,6 +834,7 @@ function getJobStateLabel(job = {}) {
         case 'blocked': return tr('STMemoryBooks_Jobs_Blocked', 'Blocked');
         case 'skipped': return tr('STMemoryBooks_Jobs_Skipped', 'Skipped');
         case 'canceled': return tr('STMemoryBooks_Jobs_Canceled', 'Canceled');
+        case 'held': return tr('STMemoryBooks_Jobs_Held', 'Paused');
         default: return String(job.state || 'Queued');
     }
 }
@@ -753,7 +843,7 @@ function getStateToneClass(job = {}) {
     const state = String(job.state || '');
     if (state === 'completed') return 'stmb-jobs-tone-completed';
     if (state === 'failed' || state === 'blocked' || state === 'canceled') return 'stmb-jobs-tone-failed';
-    if (state === 'awaiting_approval' || state === 'needs_review') return 'stmb-jobs-tone-awaiting';
+    if (state === 'awaiting_approval' || state === 'needs_review' || state === 'held') return 'stmb-jobs-tone-awaiting';
     if (ACTIVE_STATES.has(state)) return 'stmb-jobs-tone-running';
     return '';
 }
@@ -789,6 +879,7 @@ function getCurrentStoreRows() {
     return [
         ...getRunningJobs(store),
         ...store.queue,
+        ...getHeldJobs(store),
         ...store.recentHistory,
     ].map(cloneJobForView);
 }
@@ -824,6 +915,7 @@ function renderStmbJobsUi() {
         return;
     }
 
+    const currentRowsStore = jobStores.get(getStmbChatKey());
     jobsRows.innerHTML = jobsViewSort.order(rows, {
         title: getJobLabel,
         status: getJobStateLabel,
@@ -840,6 +932,14 @@ function renderStmbJobsUi() {
                        <button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-memory" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_RetryMemory', 'Retry Memory'))}</button>`
                     : `<button type="button" class="menu_button stmb-jobs-row-action" data-action="retry-job" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_Retry', 'Retry'))}</button>`
                 : '';
+        const pausesLane = canRetry && Boolean(findHeldLaneForBlocker(currentRowsStore, job.id));
+        const laneActions = pausesLane
+            ? `<button type="button" class="menu_button stmb-jobs-row-action" data-action="skip-lane" data-job-id="${escapeHtml(job.id)}" title="${escapeHtml(tr('STMemoryBooks_Jobs_SkipLaneHelp', 'Run the paused later runs without retrying this one'))}">${escapeHtml(tr('STMemoryBooks_Jobs_SkipLane', 'Skip'))}</button>
+               <button type="button" class="menu_button stmb-jobs-row-action" data-action="cancel-lane" data-job-id="${escapeHtml(job.id)}">${escapeHtml(tr('STMemoryBooks_Jobs_CancelLane', 'Cancel paused'))}</button>`
+            : '';
+        const heldNote = job.state === 'held'
+            ? tr('STMemoryBooks_Jobs_HeldNote', 'Waiting until an earlier run of this side prompt is retried, skipped, or canceled.')
+            : '';
         const messageRange = formatMessageRange(job);
         return `
             <div class="stmb-jobs-row ${getStateToneClass(job)}"${attrs}>
@@ -853,9 +953,10 @@ function renderStmbJobsUi() {
                     ${job.lorebookName ? `<div class="stmb-jobs-row-meta">${escapeHtml(tr('STMemoryBooks_Jobs_Lorebook', 'Lorebook'))}: ${escapeHtml(job.lorebookName)}</div>` : ''}
                     ${messageRange ? `<div class="stmb-jobs-row-meta">${escapeHtml(messageRange)}</div>` : ''}
                     ${formatElapsed(job) ? `<div class="stmb-jobs-row-meta">${escapeHtml(formatElapsed(job))}</div>` : ''}
+                    ${heldNote ? `<div class="stmb-jobs-row-meta">${escapeHtml(heldNote)}</div>` : ''}
                     ${job.error?.message ? `<div class="stmb-jobs-row-error">${escapeHtml(job.error.message)}</div>` : ''}
                 </div>
-                ${action ? `<div class="stmb-jobs-row-actions">${action}</div>` : ''}
+                ${action || laneActions ? `<div class="stmb-jobs-row-actions">${action}${laneActions}</div>` : ''}
             </div>`;
     }).join('');
 
@@ -892,6 +993,8 @@ function findMutableJob(jobId) {
         if (running) return { chatKey, store, job: running };
         const queued = store.queue.find(job => job.id === id);
         if (queued) return { chatKey, store, job: queued };
+        const held = getHeldJobs(store).find(job => job.id === id);
+        if (held) return { chatKey, store, job: held };
         const recent = store.recentHistory.find(job => job.id === id);
         if (recent) return { chatKey, store, job: recent };
     }
@@ -905,7 +1008,9 @@ function handlePanelClick(event) {
     if (action === 'dismiss-terminal') {
         const store = jobStores.get(getStmbChatKey());
         if (store) {
-            store.recentHistory = store.recentHistory.filter(job => !TERMINAL_STATES.has(String(job.state || '')));
+            store.recentHistory = store.recentHistory.filter(job => (
+                !TERMINAL_STATES.has(String(job.state || '')) || Boolean(findHeldLaneForBlocker(store, job.id))
+            ));
             touchStore(store);
         }
         return;
@@ -921,9 +1026,22 @@ function handlePanelClick(event) {
             record.job.state = 'canceled';
             record.job.finishedAt = Date.now();
             record.store.recentHistory.unshift(record.job);
+            holdLaneAfter(record.store, record.job);
             touchStore(record.store);
             runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
         }
+        return;
+    }
+    if (action === 'skip-lane' || action === 'cancel-lane') {
+        const lane = findHeldLaneForBlocker(record.store, record.job.id);
+        if (!lane) return;
+        if (action === 'skip-lane') {
+            releaseHeldLane(record.store, lane);
+        } else {
+            cancelHeldLane(record.store, lane);
+        }
+        touchStore(record.store);
+        runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
         return;
     }
     if (action === 'retry-job' || action === 'retry-all' || action === 'retry-memory') {
@@ -931,12 +1049,21 @@ function handlePanelClick(event) {
             ? buildMemoryOnlyRetryPlan(record.job)
             : buildJobRetryPlan(record.job, record.store.recentHistory);
         const consumedIds = new Set(retryPlan.consumedJobIds);
+        // A retried run goes back to the front of its paused lane: queue it, then the runs it paused.
+        const pausedLane = findHeldLaneForBlocker(record.store, record.job.id);
+        const pausedEntry = pausedLane ? getHeldLanes(record.store).get(pausedLane) : null;
+        if (pausedLane) getHeldLanes(record.store).delete(pausedLane);
         record.store.recentHistory = record.store.recentHistory.filter(job => !consumedIds.has(job.id));
         enqueueStmbJob({
             ...retryPlan.retryInput,
             state: 'queued',
             detail: record.job.detail,
         });
+        if (pausedEntry) {
+            getHeldLanes(record.store).set(pausedLane, pausedEntry);
+            releaseHeldLane(record.store, pausedLane);
+            runNextJob(record.chatKey).catch(error => console.warn(`${MODULE_NAME}: queue runner failed`, error));
+        }
         touchStore(record.store);
         return;
     }
