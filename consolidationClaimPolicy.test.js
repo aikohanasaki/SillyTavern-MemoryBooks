@@ -46,7 +46,10 @@ test('the prompt key changes when a new memory arrives, even at the same count',
 test('the job snapshot lists queued and running consolidations with their source uids', async () => {
     const source = readFileSync(new URL('./stmbJobs.js', import.meta.url), 'utf8')
         .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+    // stmbJobs.js imports the side prompt lane policy when that feature is present.
+    const lanePolicy = await import('./sidePromptLanePolicy.js').catch(() => ({}));
     const deps = {
+        ...lanePolicy,
         POPUP_RESULT: { CUSTOM1: 1001 }, structuredClone, console, setTimeout, clearTimeout, AbortController,
         translate: fallback => fallback,
         createViewSort: () => ({ field: null, direction: 1, order: rows => rows, reset() {} }),
