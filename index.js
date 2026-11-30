@@ -256,6 +256,7 @@ import {
   cancelAllStmbJobs,
   cancelStmbJobsForChat,
   enqueueStmbJob,
+  getActiveStmbJobsSnapshot,
   getCurrentStmbChatRef,
   getStmbChatKey,
   hasActiveStmbJobs,
@@ -327,6 +328,11 @@ import { createNarratorGenerationState } from "./narratorGenerationState.js";
 import "../../../../lib/select2.min.js";
 import { applyGroupMemoryPolicy, getGroupMemoryProfile, isCharacterAwarenessDisabled } from "./groupChatPolicy.js";
 import { setGroupSettingDisabled } from "./groupChatSettingsUi.js";
+import {
+  buildAutoConsolidationPromptKey,
+  collectClaimedSourceUids,
+  withoutClaimedEntries,
+} from "./consolidationClaimPolicy.js";
 
 const summaryPromptViewSort = createViewSort();
 const consolidationPromptViewSort = createViewSort();
@@ -9431,9 +9437,14 @@ async function maybePromptAutoConsolidation(targetTier, lorebookValidation = nul
       settings.moduleSettings.summaryTierMinimums?.[normalizedTargetTier],
       getDefaultSummaryMinChildren(normalizedTargetTier),
     );
-    const eligibleCount = Object.values(lorebookData.entries || {}).filter((entry) =>
-      isEligibleSummarySourceEntry(entry, sourceTier),
-    ).length;
+    // Entries a queued consolidation will use do not count again.
+    const unclaimedEligibleEntries = withoutClaimedEntries(
+      Object.values(lorebookData.entries || {}).filter((entry) =>
+        isEligibleSummarySourceEntry(entry, sourceTier),
+      ),
+      collectClaimedSourceUids(getActiveStmbJobsSnapshot(), lorebookState.name),
+    );
+    const eligibleCount = unclaimedEligibleEntries.length;
     if (eligibleCount < requiredMin) {
       return {
         ...emptyResult,
@@ -9445,7 +9456,7 @@ async function maybePromptAutoConsolidation(targetTier, lorebookValidation = nul
     }
 
     const stmbData = getSceneMarkers() || {};
-    const promptKey = `${normalizedTargetTier}:${eligibleCount}`;
+    const promptKey = buildAutoConsolidationPromptKey(normalizedTargetTier, unclaimedEligibleEntries);
     if (stmbData.autoConsolidationLastPromptKey === promptKey) {
       return {
         checked: true,
@@ -9864,8 +9875,12 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const getCurrentTargetTier = () =>
       clampInt(readIntInput(dlg.querySelector("#stmb-summary-tier"), 1), 1, 6);
     const getCandidatesForTier = (targetTier) => {
-      const eligibleEntries = allEntries.filter((entry) =>
-        isEligibleSummarySourceEntry(entry, getSourceTierForTarget(targetTier)),
+      // Entries a queued or running consolidation already claimed are left out so they are not consolidated twice.
+      const eligibleEntries = withoutClaimedEntries(
+        allEntries.filter((entry) =>
+          isEligibleSummarySourceEntry(entry, getSourceTierForTarget(targetTier)),
+        ),
+        collectClaimedSourceUids(getActiveStmbJobsSnapshot(), lorebookName),
       );
       const isConfiguredGroupLorebook =
         applyCharacterFilters && memoryBooksContext.isGroupChat &&
