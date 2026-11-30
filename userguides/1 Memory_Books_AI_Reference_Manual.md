@@ -2012,6 +2012,20 @@ Retry scopes:
 
 Use Retry All to restore the combined workflow; use Retry Memory when tracker work should not run.
 
+### Side Prompt lanes
+
+Queued runs of one Side Prompt that write the same lorebook entry form a lane. Each run updates the report the previous run saved, so a lane runs one job at a time, in the order the jobs were queued. Different Side Prompts still run side by side up to **How many concurrent prompts to run at once**; that limit no longer lets two runs of the same Side Prompt run together. Memory Assistance jobs run beside Side Prompts, one Memory Assistance job at a time, instead of waiting for every running Side Prompt to finish and holding back everything queued behind them. A queued Side Prompt reads its entry's latest report when it starts, not when it was queued, so a catch-up that queues many ranges builds each report on the one before it.
+
+When a lane run fails, is blocked, or is canceled while later runs of that lane are still queued, those later runs are **Paused** instead of running on top of a missing report. Other Side Prompts keep running. The run that paused the lane offers:
+
+- **Retry:** rerun it first, then continue the paused runs in order.
+- **Skip:** continue the paused runs without rerunning it.
+- **Cancel paused:** cancel the paused runs of that Side Prompt.
+
+A Side Prompt's **Automatic retries for a failed run** setting (0–5, default 0 = off) reruns a failed queued run before pausing its lane. Each retry goes to the front of that Side Prompt's lane and waits 5 seconds times the attempt number (5 s, 10 s, …) before starting, so later runs of that Side Prompt stay behind it while other Side Prompts continue. Only failures are retried; blocked, Needs Review, and canceled runs are not. The failed attempt stays in the drawer without its own Retry button, and the retry row shows **Automatic retry N of M**. When the retries run out, the lane pauses as described above; a manual **Retry** then starts a fresh set of automatic retries. Automatic retry needs the job queue.
+
+New runs of a paused Side Prompt wait behind the paused runs. **Dismiss completed** keeps the run that paused a lane until it is retried, skipped, or its paused runs are canceled. Stop and chat rollback cancel paused runs along with the rest of the queue.
+
 Consolidation saves record a checkpoint in extension settings before writing each accepted summary. A summary and its source-disable changes are saved together. Retry checks the live Memory Book for the checkpoint marker before writing, so a confirmed summary is reused instead of duplicated. After a reload, **Consolidation recovery** in the extension menu lists unfinished checkpoints and offers **Resume** and **Review details**. A changed source, edited summary, duplicate marker, or unconfirmed save is marked **Needs Review** and is never replayed automatically; after checking the Memory Book, **Dismiss after review** removes the checkpoint notice without changing the book. This uses ST's settings and lorebook APIs; it does not provide a server transaction.
 
 Checkpoints store the accepted summary draft, generated keywords, source IDs and fingerprints, and save options in ST extension settings so a reload can resume the exact candidate. Keep settings backups as private as the Memory Books themselves.
@@ -2235,7 +2249,8 @@ Open **Settings → Trackers & Side Prompts** in the main panel.
 | Setting | Location and scope | What it does |
 |---|---|---|
 | **After-memory side prompt mode for this chat** | Manager main screen; per chat | Uses the matching solo/group default, explicitly uses individually enabled after-Memory prompts, or selects one named Side Prompt Set for this chat. |
-| **How many concurrent prompts to run at once** | Manager main screen; global | Limits simultaneous Side Prompt jobs to 1–10. |
+| **How many concurrent prompts to run at once** | Manager main screen; global | Limits simultaneous Side Prompt jobs to 1–10. Runs of the same Side Prompt never run together. |
+| **Automatic retries for a failed run** | Side Prompt editor; per Side Prompt | Reruns a failed queued run up to 0–5 times before pausing that Side Prompt's later runs. |
 | **Side Prompt Set Name** | **New Set** or edit a set; per set | Names a reusable ordered group of Side Prompt runs. |
 | **Side Prompt / Row Label / Macro Values** | Side Prompt Set row; per set | Chooses the template for a row, gives the row an optional display/title label, supplies literal or set-level runtime macro values, and uses row order as execution order. |
 | **Enabled** | **New** or edit an ordinary Side Prompt; per template | Makes the template eligible when the chat uses individually enabled after-Memory prompts. Trigger settings still determine when it runs. |

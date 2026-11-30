@@ -693,7 +693,44 @@ async function prepareSidePromptRun({
         ? resolveSidePromptConnection(null, { overrideProfileIndex: idx })
         : (defaultOverrides || resolveSidePromptConnection(null));
 
-    return { unifiedTitle, sidePromptHistory, existing, prior, finalPrompt, conn };
+    return {
+        unifiedTitle,
+        sidePromptHistory,
+        existing,
+        prior,
+        finalPrompt,
+        conn,
+        // Only a run that read its prior report from the lorebook can re-read it later.
+        promptParts: priorContentOverride === undefined
+            ? { prevSummaries, additionalContextEntries: additionalContext.entries }
+            : null,
+    };
+}
+
+/**
+ * Rebuilds a queued side prompt's prompt from the lorebook as it is now. A queued run was
+ * assembled when it was queued; if an earlier run of the same side prompt has saved a newer
+ * report since then, this run must update that report rather than the one it was queued with.
+ * Returns null when the snapshot cannot be refreshed or nothing changed.
+ */
+async function refreshQueuedSidePromptPrior(payload, lorebookName) {
+    const parts = payload?.promptParts;
+    const tpl = payload?.tpl;
+    if (!parts || !tpl || !payload?.sidePromptHistory) return null;
+    const fresh = await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, () => loadWorldInfo(lorebookName));
+    if (!fresh?.entries) throw new Error(`Lorebook "${lorebookName}" could not be loaded.`);
+    const prior = resolveSidePromptHistory(fresh, payload.sidePromptHistory).latest?.content || '';
+    if (prior === String(payload.priorContent || '')) return null;
+    const finalPrompt = buildPrompt(
+        tpl.prompt,
+        prior,
+        payload.compiledScene,
+        tpl.responseFormat,
+        parts.prevSummaries || [],
+        payload.runtimeMacros || {},
+        parts.additionalContextEntries || [],
+    );
+    return { prior, finalPrompt };
 }
 
 function getSidePromptRegenerationMetadata(tpl, priorContent, priorEntry, writtenEntry, compiledScene, runtimeMacros = {}) {
@@ -904,6 +941,7 @@ function buildSidePromptJob({ tpl, lore, compiledScene, prepared, runtimeMacros 
             compiledScene: structuredClone(compiledScene),
             finalPrompt: prepared.finalPrompt,
             priorContent: prepared.prior,
+            promptParts: prepared.promptParts ? structuredClone(prepared.promptParts) : null,
             conn: structuredClone(prepared.conn),
             unifiedTitle: prepared.unifiedTitle,
             sidePromptHistory: structuredClone(prepared.sidePromptHistory),
@@ -959,6 +997,13 @@ async function executeQueuedSidePromptJob(job, context) {
     const lorebookName = String(payload.lorebookName || job.lorebookName || '').trim();
     if (!tpl || !payload.finalPrompt || !payload.conn || !payload.unifiedTitle || !lorebookName) {
         throw new Error('Side prompt job snapshot is incomplete.');
+    }
+    context.setState('assembling_prompt', { detail: tpl.name || 'Side Prompt' });
+    const refreshed = await refreshQueuedSidePromptPrior(payload, lorebookName);
+    context.throwIfCancelled();
+    if (refreshed) {
+        payload.priorContent = refreshed.prior;
+        payload.finalPrompt = refreshed.finalPrompt;
     }
     context.setState('generating', { detail: tpl.name || 'Side Prompt' });
     let text = await runLLM(payload.finalPrompt, payload.conn, { signal: context.signal });
