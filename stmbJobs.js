@@ -532,6 +532,29 @@ export function subscribeToStmbJobs(listener) {
     return () => jobListeners.delete(listener);
 }
 
+/**
+ * Running and queued jobs in every chat, reduced to what callers need to see which lorebook entries
+ * they will use. Read-only.
+ */
+export function getActiveStmbJobsSnapshot() {
+    const jobs = [];
+    for (const [chatKey, store] of jobStores.entries()) {
+        for (const job of [...getRunningJobs(store), ...store.queue]) {
+            jobs.push({
+                id: String(job.id || ''),
+                chatKey,
+                type: String(job.type || ''),
+                state: String(job.state || ''),
+                lorebookName: String(job.lorebookName || job.payload?.lorebookName || ''),
+                selectedEntryUids: Array.isArray(job.payload?.selectedEntries)
+                    ? job.payload.selectedEntries.map(entry => entry?.uid)
+                    : [],
+            });
+        }
+    }
+    return jobs;
+}
+
 export function hasActiveStmbJobs(chatKey = null) {
     if (chatKey) {
         const store = jobStores.get(String(chatKey));

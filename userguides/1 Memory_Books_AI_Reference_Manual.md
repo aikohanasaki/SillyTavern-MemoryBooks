@@ -1536,7 +1536,7 @@ Consolidated entries should emphasize lasting changes, turning points, goals, co
 
 ### 17.4 Readiness prompts are not automatic consolidation
 
-**Prompt for consolidation when a tier is ready** watches selected target tiers. When the saved minimum eligible count is reached, STMB presents a yes/later prompt. Choosing Yes opens the consolidation interface. It does not silently consolidate.
+**Prompt for consolidation when a tier is ready** watches selected target tiers. When the saved minimum eligible count is reached, STMB presents a yes/later prompt. Choosing Yes opens the consolidation interface. It does not silently consolidate. Source entries already selected by a queued or running consolidation job do not count toward the minimum and are left out of **Consolidate Memories**, so a catch-up that queues one consolidation does not re-prompt for it after every new memory, and the next prompt appears once enough new entries arrive.
 
 ### 17.5 Consolidation output schema
 
