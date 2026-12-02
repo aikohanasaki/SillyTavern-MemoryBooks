@@ -1187,6 +1187,33 @@ Supported placeholders include:
 
 Reset to Default if a custom prompt stops producing useful output.
 
+### 15.8 Topical Clip catch-up
+
+`/stmb-topical-catchup` builds one Topical Clip from a long existing chat without opening the Topical Clip window for every range:
+
+```text
+/stmb-topical-catchup topic="<topic>" [keywords="a, b"] interval=<chunk size> start=<first message id> end=<last message id>
+```
+
+Example:
+
+```text
+/stmb-topical-catchup topic="Elara's sword" keywords="sword, Dawnbreaker" interval=50 start=0 end=600
+```
+
+The command splits the inclusive range into consecutive chunks and processes them in order. The first chunk creates `About <topic> [STMB Clip]`; each later chunk updates the clip using its current content and that chunk's chat messages. If that title already exists in the Memory Book, the first chunk updates it instead, so a stopped run can be resumed from the first unfinished message. A chunk with nothing about the topic (the prompt's `[INSUFFICIENT DATA: ...]` reply) is skipped and leaves the clip unchanged.
+
+Catch-up uses only chat messages, never saved Memories. It uses the chat's current Memory Book (bound or manual), the Compaction profile, the current Topical Clip prompt, the Topical Clip format, the last insertion override saved from the Topical Clip window, **Also use hidden messages**, and outgoing regex. `keywords` is optional; without it, an existing clip keeps its keywords and a new clip uses the topic.
+
+Before starting, STMB checks every chunk: each must compile, and each request must fit under the token warning threshold. Messages already turned into Memories are often auto-hidden; unless **Also use hidden messages** is checked, a fully hidden chunk stops the check and partly hidden chunks send only their visible messages. The prompt must contain `{{EXISTING_CLIP}}` or `{{EXISTING_ENTRY_CONTENT}}`, because without one each chunk would overwrite the last. The up-front check measures every chunk against the clip as it is when the run starts. The clip grows as chunks are added, so STMB checks the threshold again before each chunk, and a later chunk can still stop the run after earlier chunks have been saved. Catch-up never asks to run once anyway; it stops instead.
+
+**Review the final draft before saving** in General Settings controls when drafts are saved:
+
+- **Off (default):** each chunk's draft is saved as soon as it is generated, matching `/stmb-catchup`. If a chunk fails or you use `/stmb-stop`, catch-up stops there and earlier saved updates remain. A stop that arrives while a chunk is being saved still prevents that save.
+- **On:** nothing is written during the run. Drafts build up in memory, and one review window opens at the end with the final draft for you to edit and save. If the run stops early, the review window still opens with the draft built so far and says it is incomplete. If the clip was changed elsewhere during the run, STMB offers to save the draft as a new entry instead. If saving fails, the review window reopens with your edits and the error.
+
+Changing chats during a run stops it.
+
 ---
 
 ## 16. Side Prompts
@@ -1281,7 +1308,7 @@ When reviewable suggestions are ready, STMB opens a completion popup for the upd
 
 The Update and Topic Suggestions prompts and connection-profile override are independently editable, but both structured response contracts are fixed. Memory Assistance cannot be deleted, duplicated, or placed in a Side Prompt Set.
 
-Memory Assistance honors **Use regex (advanced)** and the configured outgoing and incoming scripts. Outgoing scripts run on the complete prompt for all Clip update batches (ordinary, topical, or mixed) and topic suggestions. They also run on Topical Clip generation prompts that include chat messages, whether selected individually or by range. A failing outgoing script stops the request before it is sent. Incoming scripts run on all responses before JSON parsing and validation. Ordinary Clip additions must still match an excerpt from an original scene message, so outgoing or incoming transformations that rewrite those excerpts can cause suggestions to be rejected. Regex scripts must preserve the required JSON response structure.
+Memory Assistance honors **Use regex (advanced)** and the configured outgoing and incoming scripts. Outgoing scripts run on the complete prompt for all Clip update batches (ordinary, topical, or mixed) and topic suggestions. They also run on Topical Clip generation prompts that include chat messages, whether selected individually or by range. Incoming scripts also run on every Topical Clip, Combine Clips, and Topical Clip catch-up draft before it is shown or saved; if an incoming script fails, the unmodified draft is used, as with Side Prompts. A Topical Clip draft that the provider reports as truncated is rejected rather than shown or saved. A failing outgoing script stops the request before it is sent. Incoming scripts run on all responses before JSON parsing and validation. Ordinary Clip additions must still match an excerpt from an original scene message, so outgoing or incoming transformations that rewrite those excerpts can cause suggestions to be rejected. Regex scripts must preserve the required JSON response structure.
 
 Run `/memory-assist` to run Memory Assistance independently, without creating a Memory or running other Side Prompts. It follows the selected Memory Assistance mode; when the setting is **Off**, this manual run uses **Update** without changing the saved setting. It targets the current chat's effective Memory Book (chat-bound in Automatic Mode, resolved manual book in Manual Mode). With no arguments, it reviews the current scene between its start and end markers. If there is no complete current scene, it reports an error asking for a message range. Use `/memory-assist X-Y` to review an inclusive message-ID range, for example `/memory-assist 10-30`. It uses the existing Memory Assistance connection override and suggestion approval behavior. When the job queue is enabled, it creates a standalone Memory Assistance job that can be retried independently.
 
@@ -2100,6 +2127,7 @@ Open **Settings → General Settings** in the main panel.
 | **Show consolidation previews** | Global | Opens review controls for generated consolidation candidates before they are committed. |
 | **Show notifications** | Global | Enables STMB toast notifications. |
 | **Show floating Clip button when text is highlighted** | Global | Shows the floating scissors control after selecting chat text. |
+| **/stmb-topical-catchup: review the final draft before saving** | Global | Off (default): each catch-up chunk's Topical Clip draft is saved automatically. On: drafts build up in memory and one review window opens at the end. |
 | **Memory boundary indicator** | Global | Shows neither control, the processed-boundary divider, the draggable jump button, or both. |
 | **Allow scene overlap** | Global | Permits a selected scene range to overlap message IDs already represented by an existing Memory. |
 | **Refresh lorebook editor after adding memories** | Global | Refreshes an open lorebook editor after STMB writes entries so the new content appears immediately. |
@@ -2337,6 +2365,14 @@ Create a Memory from the message after the highest processed boundary through th
 ```
 
 Process an existing long chat in consecutive chunks.
+
+### Clip commands
+
+```text
+/stmb-topical-catchup topic="<topic>" [keywords="a, b"] interval=x start=y end=z
+```
+
+Build one Topical Clip from an existing long chat in consecutive chunks. See [Topical Clip catch-up](#158-topical-clip-catch-up).
 
 ### Side Prompt commands
 

@@ -21,18 +21,22 @@ import { getEntryByTitle, isMemoryEntry, normalizeLorebookEntrySettings } from '
 import { validateLorebookRequirement } from './lorebookValidation.js';
 import { getHighestMemoryProcessed, getSceneMarkers } from './sceneManager.js';
 import { isSidePromptEntryTitle } from './sidePrompts.js';
-import { applySelectedRegex, requestCompletion } from './stmemory.js';
+import { applySelectedRegex, assertProviderDidNotTruncate, requestCompletion } from './stmemory.js';
 import { compileScene, createSceneRequest, toReadableText } from './chatcompile.js';
 import { validateChatSelection } from './chatSelection.js';
 import { showChatMessagePicker } from './chatMessagePicker.js';
 import {
+    createStmbInFlightTask,
     getCurrentApiInfo,
     getCurrentManualLorebookResolution,
+    getStmbStopEpoch,
     getUIModelSettings,
+    isStmbStopError,
     markStmbPopup,
     normalizeCompletionSource,
     readIntInput,
     resolveEffectiveConnectionFromProfile,
+    throwIfStmbStopped,
     withGoBackButton,
 } from './utils.js';
 import { getCurrentStmbChatRef, getStmbChatKey, withStmbWriteLane } from './stmbJobs.js';
@@ -51,6 +55,11 @@ import {
     validateCombineClipsPrompt,
 } from './combineClipsPolicy.js';
 import { DEFAULT_CLIP_FORMAT, getClipFormatKind, readFormattedClip, renderClipFormat, setClipFormat, validateClipFormat } from './clipFormatPolicy.js';
+import {
+    buildTopicalCatchupChunks,
+    isInsufficientTopicalDraft,
+    topicalTemplateCarriesExistingClip,
+} from './topicalCatchupPolicy.js';
 
 export {
     DEFAULT_COMPACTION_PROMPT_TEMPLATE,
@@ -515,7 +524,12 @@ function shouldRefreshEditor() {
 async function saveLorebook(lorebookName, lorebookData) {
     await saveWorldInfo(lorebookName, lorebookData, true);
     if (shouldRefreshEditor()) {
-        await Promise.resolve(reloadEditor(lorebookName));
+        // The write above is already committed; a failed editor refresh must not be reported as a failed save.
+        try {
+            await Promise.resolve(reloadEditor(lorebookName));
+        } catch (error) {
+            console.warn(`${MODULE_NAME}: Lorebook saved, but refreshing the editor failed:`, error);
+        }
     }
 }
 
@@ -1764,7 +1778,7 @@ function buildTopicalClipPrompt({ mode, topic, keywords, sourceEntries, sourceMe
     );
 }
 
-async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = false) {
+async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = false, signal = null) {
     if (hasMessageSource) {
         try {
             const settings = extension_settings?.STMemoryBooks?.moduleSettings;
@@ -1785,7 +1799,7 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
     } else if (oai_settings?.openai_max_tokens) {
         extra.max_tokens = oai_settings.openai_max_tokens;
     }
-    const { text } = await requestCompletion({
+    const { text, full } = await requestCompletion({
         api: connection.api,
         model: connection.model || '',
         temperature: connection.temperature ?? 0.3,
@@ -1797,8 +1811,22 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
         extra,
         useChatCompletionService: !!connection.useChatCompletionService,
         chatCompletionPreset: connection.chatCompletionPreset || '',
+        signal,
     });
-    const draft = String(text || '').trim();
+    // Same response handling as Side Prompts and Memory Assistance: reject truncated output,
+    // then apply the selected incoming regex before the draft can reach a lorebook.
+    assertProviderDidNotTruncate(full, text);
+    let responseText = text;
+    try {
+        const settings = extension_settings?.STMemoryBooks?.moduleSettings;
+        const selectedKeys = settings?.selectedRegexIncoming;
+        if (settings?.useRegex && Array.isArray(selectedKeys) && selectedKeys.length > 0) {
+            responseText = applySelectedRegex(text || '', selectedKeys);
+        }
+    } catch (e) {
+        console.warn('STMemoryBooks: Topical Clip incoming regex application failed', e);
+    }
+    const draft = String(responseText || '').trim();
     if (!draft) {
         throw new Error(tr('STMemoryBooks_TopicalClip_EmptyDraft', 'Generated draft is empty.'));
     }
@@ -1941,8 +1969,15 @@ async function saveTopicalClipDraft(context, draft, options = {}) {
 
     let result = null;
     const entrySettings = context.entrySettings?.enabled ? context.entrySettings : null;
+    // Catch-up passes its stop epoch so a /stmb-stop that lands while this save waits for the
+    // write lane or the lorebook load still prevents the write.
+    const throwIfSaveStopped = () => {
+        if (options.stopEpoch !== undefined) throwIfStmbStopped(options.stopEpoch);
+    };
     await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
+        throwIfSaveStopped();
         const freshLorebook = await loadWorldInfo(lorebookName);
+        throwIfSaveStopped();
         if (!freshLorebook?.entries) {
             throw new Error(tr('STMemoryBooks_Error_FailedToLoadLorebook', 'Failed to load lorebook'));
         }
@@ -2744,6 +2779,410 @@ export async function showTopicalClipPopup(options = {}) {
     renderMode();
     await loadSelectedLorebook(defaultLorebookName);
     return await showPromise === POPUP_RESULT.AFFIRMATIVE;
+}
+
+let topicalCatchupRunning = false;
+
+function getTopicalCatchupEntrySettings() {
+    return {
+        ...getTopicalClipEntrySettings(),
+        enabled: !!getModuleSettings().topicalClipEntrySettings?.enabled,
+    };
+}
+
+// Capture the target as plain values at read time, so the stale-target check later compares
+// against what the prompt actually used even if the lorebook object is shared and mutated.
+function snapshotTopicalCatchupTarget(entry) {
+    if (!entry) return null;
+    const metadata = getTopicalClipMetadata(entry);
+    return {
+        uid: getEntryStableId(entry),
+        headline: getClipHeadlineFromTitle(entry.comment || ''),
+        contentHash: stableHashString(String(entry.content || '')),
+        disabled: !!entry.disable,
+        formatKind: getClipFormatKind(entry),
+        sourceSnapshot: Array.isArray(metadata?.last_source_snapshot)
+            ? metadata.last_source_snapshot.map(item => ({ ...item }))
+            : [],
+        existingClip: extractClipInnerContent(entry),
+    };
+}
+
+function buildTopicalCatchupSaveContext(base, target, messageSource) {
+    return {
+        ...base,
+        mode: target ? 'update' : 'create',
+        targetUid: target?.uid ?? null,
+        targetContentHash: target?.contentHash ?? null,
+        targetDisabled: !!target?.disabled,
+        entrySettings: getTopicalCatchupEntrySettings(),
+        format: getClipFormat(target ? target.formatKind : 'topical'),
+        sourceSnapshot: target?.sourceSnapshot || [],
+        messageSource,
+    };
+}
+
+function buildTopicalCatchupMessageSource(sourceMessages, start, end) {
+    return {
+        chat_id: sourceMessages?.metadata?.chatId || '',
+        start,
+        end,
+        message_hashes: (sourceMessages?.messages || []).map(message => ({ id: message.id, hash: stableHashString(JSON.stringify(message)) })),
+    };
+}
+
+async function showTopicalCatchupFinalReviewPopup({ entryTitle, draft, start, end, incomplete, saveError = '' }) {
+    const notes = [
+        tr('STMemoryBooks_TopicalCatchup_ReviewSummary', 'Draft built from messages {{start}}-{{end}} for {{title}}. Review and edit before saving.', { start, end, title: entryTitle }),
+    ];
+    if (incomplete) {
+        notes.push(tr('STMemoryBooks_TopicalCatchup_ReviewIncomplete', 'Catch-up did not finish. This draft only covers the messages processed before it stopped.'));
+    }
+    if (saveError) {
+        notes.push(tr('STMemoryBooks_TopicalCatchup_ReviewSaveFailed', 'Saving failed: {{error}} Your edits are kept below; save again or cancel to discard.', { error: saveError }));
+    }
+    const content = DOMPurify.sanitize(`
+        <h3>${escapeHtml(tr('STMemoryBooks_TopicalCatchup_ReviewTitle', 'Topical Clip catch-up'))}</h3>
+        ${notes.map(note => `<p>${escapeHtml(note)}</p>`).join('')}
+        <div class="world_entry_form_control">
+            <h4>${escapeHtml(tr('STMemoryBooks_TopicalClip_Draft', 'Generated draft'))} (${estimateTokens(draft)} ${escapeHtml(tr('STMemoryBooks_EstimatedTokens', 'Estimated tokens'))})</h4>
+            <textarea id="stmb-topical-catchup-draft" class="text_pole stmb-clip-preview">${escapeHtml(draft)}</textarea>
+        </div>
+    `);
+    const popup = new Popup(content, POPUP_TYPE.TEXT, '', {
+        wide: true,
+        large: true,
+        allowVerticalScrolling: true,
+        okButton: tr('STMemoryBooks_TopicalClip_Save', 'Save Topical Clip'),
+        cancelButton: tr('STMemoryBooks_Cancel', 'Cancel'),
+    });
+    markStmbPopup(popup);
+    const result = await popup.show();
+    if (result !== POPUP_RESULT.AFFIRMATIVE) return null;
+    return String(popup.dlg?.querySelector('#stmb-topical-catchup-draft')?.value || '').trim();
+}
+
+async function saveTopicalCatchupReviewedDraft(context, draft) {
+    try {
+        return await saveTopicalClipDraft(context, draft);
+    } catch (error) {
+        if (error?.code !== 'TOPICAL_CLIP_TARGET_CHANGED') throw error;
+        if (!await confirmTopicalClipTargetChangedCreateNew()) return null;
+        return await saveTopicalClipDraft(context, draft, { forceCreateNew: true });
+    }
+}
+
+/**
+ * Non-interactive Topical Clip catch-up: walk a message range in chunks and build one
+ * Topical Clip cumulatively. Each chunk's prompt is assembled only after the previous
+ * chunk finished, so every update sees the latest clip content.
+ * With the "review final draft" setting, nothing is written until the final review.
+ */
+export async function runTopicalClipCatchup(options = {}) {
+    if (topicalCatchupRunning) {
+        toastr.info(tr('STMemoryBooks_TopicalCatchup_AlreadyRunning', 'A Topical Clip catch-up is already running.'), 'STMemoryBooks');
+        return false;
+    }
+    // Claimed before the first await so two runs started together cannot both pass the check.
+    topicalCatchupRunning = true;
+    try {
+        return await runTopicalClipCatchupLocked(options);
+    } finally {
+        topicalCatchupRunning = false;
+    }
+}
+
+async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, start, end } = {}) {
+    const toastTitle = 'STMemoryBooks';
+    // Captured before any await: the run belongs to the chat it was started in, and a stop
+    // issued during preflight must still cancel it.
+    const chatKey = getStmbChatKey(getCurrentStmbChatRef());
+    const epoch = getStmbStopEpoch();
+    const assertSameChat = () => {
+        if (getStmbChatKey(getCurrentStmbChatRef()) !== chatKey) {
+            throw new Error(tr('STMemoryBooks_TopicalCatchup_ChatChanged', 'The chat changed during catch-up.'));
+        }
+    };
+    const cleanTopic = String(topic || '').trim();
+    if (!cleanTopic) {
+        toastr.error(tr('STMemoryBooks_TopicalClip_EmptyTopic', 'Topic is required.'), toastTitle);
+        return false;
+    }
+    let headline;
+    let entryTitle;
+    try {
+        headline = makeTopicalClipHeadline(cleanTopic);
+        entryTitle = makeClipEntryTitle(headline);
+    } catch (error) {
+        toastr.error(error.message, toastTitle);
+        return false;
+    }
+
+    if (!Number.isInteger(interval) || interval <= 0) {
+        toastr.error(tr('STMemoryBooks_CatchupInvalidInterval', 'Interval must be a positive whole number.'), toastTitle);
+        return false;
+    }
+    // Bound the range by the chat before building chunks, so a huge end cannot allocate an enormous list.
+    const chunks = Number.isInteger(end) && end < chat.length ? buildTopicalCatchupChunks(start, end, interval) : null;
+    if (!chunks) {
+        toastr.error(tr('STMemoryBooks_TopicalClip_InvalidMessageRange', 'Enter a valid message range within the current chat.'), toastTitle);
+        return false;
+    }
+
+    const lorebookName = await getDefaultCompactionLorebookName();
+    if (!lorebookName) {
+        toastr.error(tr('STMemoryBooks_TopicalCatchup_NoLorebook', 'This chat has no usable Memory Book. Bind or select one before running /stmb-topical-catchup.'), toastTitle);
+        return false;
+    }
+
+    const template = getTopicalClipPromptTemplate();
+    const templateError = validateTopicalClipPromptTemplate(template, { includeMemories: false, includeMessages: true });
+    if (templateError) {
+        toastr.error(templateError, toastTitle);
+        return false;
+    }
+    if (!topicalTemplateCarriesExistingClip(template)) {
+        toastr.error(tr('STMemoryBooks_TopicalCatchup_TemplateMissingExisting', 'The Topical Clip prompt must include {{EXISTING_CLIP}} or {{EXISTING_ENTRY_CONTENT}} for catch-up, or each chunk would overwrite the last.'), toastTitle);
+        return false;
+    }
+
+    let lorebookData;
+    try {
+        lorebookData = await loadWorldInfo(lorebookName);
+    } catch (error) {
+        console.error(`${MODULE_NAME}: Failed to load lorebook for Topical Clip catch-up:`, error);
+    }
+    if (!lorebookData?.entries) {
+        toastr.error(tr('STMemoryBooks_Error_FailedToLoadLorebook', 'Failed to load lorebook'), toastTitle);
+        return false;
+    }
+
+    const settings = getModuleSettings();
+    const includeHiddenMessages = !!settings.topicalClipIncludeHiddenMessages;
+    const reviewFinalDraft = !!settings.topicalCatchupReviewFinalDraft;
+    const threshold = Number.parseInt(settings.tokenWarningThreshold, 10) || 30000;
+    const profileIndex = getCompactionProfileIndex();
+    try {
+        throwIfStmbStopped(epoch);
+        assertSameChat();
+    } catch (error) {
+        toastr.error(isStmbStopError(error)
+            ? tr('STMemoryBooks_Stop_Stopped', 'STMB generation manually stopped by user.')
+            : error.message, toastTitle);
+        return false;
+    }
+
+    const initialTargetEntry = getClipEntryByFinalTitle(lorebookData, entryTitle);
+    const initialTarget = snapshotTopicalCatchupTarget(initialTargetEntry);
+    let topicKeywords = parseKeywords(keywords);
+    if (topicKeywords.length === 0 && initialTargetEntry) topicKeywords = getEntryKeys(initialTargetEntry);
+    if (topicKeywords.length === 0) topicKeywords = [cleanTopic];
+
+    // Preflight: every chunk must compile, and must fit under the token threshold against the current clip.
+    const initialExisting = initialTarget?.existingClip || '';
+    for (const chunk of chunks) {
+        let compiled;
+        try {
+            compiled = compileScene(createSceneRequest(chunk.start, chunk.end), { includeHiddenMessages });
+        } catch (error) {
+            const message = tr('STMemoryBooks_TopicalCatchup_ChunkCompileFailed', 'Messages {{start}}-{{end}} cannot be compiled: {{error}}', {
+                start: chunk.start, end: chunk.end, error: error?.message || '',
+            });
+            toastr.error(includeHiddenMessages
+                ? message
+                : `${message} ${tr('STMemoryBooks_TopicalCatchup_HiddenHint', 'If these messages are hidden, check Also use hidden messages.')}`,
+            toastTitle);
+            return false;
+        }
+        const estimatedTokens = estimateTokens(buildTopicalClipPrompt({
+            mode: initialTarget ? 'update' : 'create',
+            topic: cleanTopic,
+            keywords: topicKeywords,
+            sourceEntries: [],
+            sourceMessages: compiled,
+            existingClip: initialExisting,
+            template,
+        })) + 500;
+        if (estimatedTokens > threshold) {
+            toastr.error(tr('STMemoryBooks_TopicalCatchup_ChunkOverThreshold', 'Messages {{start}}-{{end}} are estimated at {{tokens}} tokens, above the token warning threshold ({{threshold}}). Increase the threshold or use a smaller interval.', {
+                start: chunk.start, end: chunk.end, tokens: estimatedTokens, threshold,
+            }), toastTitle);
+            return false;
+        }
+    }
+
+    const saveBase = { lorebookName, topic: cleanTopic, keywords: topicKeywords };
+    let targetUid = initialTarget?.uid ?? null;
+    let reviewDraft = null;
+    const reviewHashes = [];
+    let reviewChatId = '';
+    let processedEnd = null;
+    let savedCount = 0;
+    let skippedCount = 0;
+    let failedChunk = null;
+    let failure = null;
+
+    try {
+        toastr.info(tr('STMemoryBooks_TopicalCatchup_Started', 'Topical Clip catch-up started: {{count}} chunks for {{title}}.', {
+            count: chunks.length, title: entryTitle,
+        }), toastTitle);
+
+        for (let i = 0; i < chunks.length; i++) {
+            const chunk = chunks[i];
+            failedChunk = chunk;
+            throwIfStmbStopped(epoch);
+            toastr.info(tr('STMemoryBooks_TopicalCatchup_Progress', 'Topical Clip catch-up {{current}}/{{total}}: messages {{start}}-{{end}}', {
+                current: i + 1, total: chunks.length, start: chunk.start, end: chunk.end,
+            }), toastTitle);
+
+            let target = null;
+            let existingClip = '';
+            if (reviewFinalDraft) {
+                target = initialTarget;
+                existingClip = reviewDraft ?? initialExisting;
+            } else {
+                // Each chunk re-reads the clip so the prompt always carries the latest saved content.
+                const freshLorebook = await loadWorldInfo(lorebookName);
+                if (!freshLorebook?.entries) {
+                    throw new Error(tr('STMemoryBooks_Error_FailedToLoadLorebook', 'Failed to load lorebook'));
+                }
+                target = snapshotTopicalCatchupTarget(targetUid
+                    ? findEntryByStableId(freshLorebook, targetUid)
+                    : getClipEntryByFinalTitle(freshLorebook, entryTitle));
+                if (targetUid && !target) {
+                    throw new Error(tr('STMemoryBooks_TopicalClip_NoTargetEntry', 'Choose an entry to update.'));
+                }
+                existingClip = target?.existingClip || '';
+            }
+
+            // No await between this check and compileScene, so the chunk is read from the chat the run started in.
+            throwIfStmbStopped(epoch);
+            assertSameChat();
+            const sourceMessages = compileScene(createSceneRequest(chunk.start, chunk.end), { includeHiddenMessages });
+            const prompt = buildTopicalClipPrompt({
+                mode: existingClip || target ? 'update' : 'create',
+                topic: cleanTopic,
+                keywords: topicKeywords,
+                sourceEntries: [],
+                sourceMessages,
+                existingClip,
+                template,
+            });
+            const estimatedTokens = estimateTokens(prompt) + 500;
+            if (estimatedTokens > threshold) {
+                throw new Error(tr('STMemoryBooks_TopicalCatchup_ChunkOverThreshold', 'Messages {{start}}-{{end}} are estimated at {{tokens}} tokens, above the token warning threshold ({{threshold}}). Increase the threshold or use a smaller interval.', {
+                    start: chunk.start, end: chunk.end, tokens: estimatedTokens, threshold,
+                }));
+            }
+
+            const task = createStmbInFlightTask('Topical Clip catch-up');
+            let draft;
+            try {
+                draft = await requestTopicalClipDraft(prompt, profileIndex, true, task.signal);
+                task.throwIfStopped();
+            } finally {
+                task.finish();
+            }
+
+            const draftHeadline = target?.headline || headline;
+            const body = normalizeTopicalClipDraftBody(draft, draftHeadline);
+            if (!body) {
+                throw new Error(tr('STMemoryBooks_TopicalClip_EmptyDraft', 'Generated draft is empty.'));
+            }
+            processedEnd = chunk.end;
+            if (isInsufficientTopicalDraft(body)) {
+                skippedCount++;
+                continue;
+            }
+
+            if (reviewFinalDraft) {
+                reviewDraft = body;
+                reviewChatId = sourceMessages.metadata?.chatId || reviewChatId;
+                reviewHashes.push(...buildTopicalCatchupMessageSource(sourceMessages, chunk.start, chunk.end).message_hashes);
+                continue;
+            }
+
+            const result = await saveTopicalClipDraft(buildTopicalCatchupSaveContext(
+                saveBase,
+                target,
+                buildTopicalCatchupMessageSource(sourceMessages, chunk.start, chunk.end),
+            ), body, { stopEpoch: epoch });
+            savedCount++;
+            if (!targetUid) {
+                targetUid = getEntryStableId(getClipEntryByFinalTitle(result?.lorebookData, entryTitle));
+            }
+        }
+        failedChunk = null;
+    } catch (error) {
+        failure = error;
+    }
+
+    try {
+        if (failure) {
+            const stopped = isStmbStopError(failure);
+            if (!stopped) console.error(`${MODULE_NAME}: Topical Clip catch-up failed:`, failure);
+            toastr.error(stopped
+                ? tr('STMemoryBooks_TopicalCatchup_Stopped', 'Topical Clip catch-up stopped at messages {{start}}-{{end}}.', {
+                    start: failedChunk?.start ?? '', end: failedChunk?.end ?? '',
+                })
+                : tr('STMemoryBooks_TopicalCatchup_Failed', 'Topical Clip catch-up failed at messages {{start}}-{{end}}: {{error}}', {
+                    start: failedChunk?.start ?? '', end: failedChunk?.end ?? '', error: failure?.message || '',
+                }), toastTitle);
+        }
+
+        if (!reviewFinalDraft) {
+            if (!failure) {
+                toastr.success(tr('STMemoryBooks_TopicalCatchup_Complete', 'Topical Clip catch-up complete: {{saved}} chunks saved, {{skipped}} with nothing about the topic.', {
+                    saved: savedCount, skipped: skippedCount,
+                }), toastTitle);
+            }
+            return !failure;
+        }
+
+        if (reviewDraft === null) {
+            if (!failure) {
+                toastr.info(tr('STMemoryBooks_TopicalCatchup_NothingFound', 'Topical Clip catch-up found nothing about this topic. Nothing was saved.'), toastTitle);
+            }
+            return false;
+        }
+
+        const reviewContext = buildTopicalCatchupSaveContext(saveBase, initialTarget, {
+            chat_id: reviewChatId, start: chunks[0].start, end: processedEnd, message_hashes: reviewHashes,
+        });
+        // A failed save reopens the review with the user's edited text instead of discarding the run.
+        let draftForReview = reviewDraft;
+        let saveError = '';
+        let result = null;
+        while (!result) {
+            const reviewed = await showTopicalCatchupFinalReviewPopup({
+                entryTitle,
+                draft: draftForReview,
+                start: chunks[0].start,
+                end: processedEnd,
+                incomplete: !!failure,
+                saveError,
+            });
+            if (!reviewed) return false;
+            draftForReview = reviewed;
+            try {
+                result = await saveTopicalCatchupReviewedDraft(reviewContext, reviewed);
+                if (!result) return false;
+            } catch (error) {
+                console.error(`${MODULE_NAME}: Failed to save Topical Clip catch-up draft:`, error);
+                saveError = error?.message || tr('STMemoryBooks_TopicalClip_SaveFailed', 'Failed to save Topical Clip.');
+                toastr.error(saveError, toastTitle);
+            }
+        }
+        toastr.success(result.mode === 'update'
+            ? tr('STMemoryBooks_TopicalClip_UpdateSuccess', 'Topical Clip entry updated.')
+            : tr('STMemoryBooks_TopicalClip_SaveSuccess', 'Topical Clip saved to Memory Book.'),
+        toastTitle);
+        return !failure;
+    } catch (error) {
+        console.error(`${MODULE_NAME}: Failed to save Topical Clip catch-up draft:`, error);
+        toastr.error(error?.message || tr('STMemoryBooks_TopicalClip_SaveFailed', 'Failed to save Topical Clip.'), toastTitle);
+        return false;
+    }
 }
 
 async function saveCombinedClips(context, draft, disableOriginals) {

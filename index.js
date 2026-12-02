@@ -155,6 +155,7 @@ import {
   refreshFloatingClipButtonSetting,
   showStmbEntryReviewPopup,
   showTopicalClipPopup,
+  runTopicalClipCatchup,
 } from "./clipManager.js";
 import {
   DEFAULT_COMPACTION_PROMPT_TEMPLATE,
@@ -607,6 +608,7 @@ const defaultSettings = {
     narratorCastDrawerCollapsed: true,
     unhideBeforeMemory: false,
     topicalClipIncludeHiddenMessages: false,
+    topicalCatchupReviewFinalDraft: false,
     refreshEditor: true,
     maxTokens: DEFAULT_MAX_TOKENS,
     tokenWarningThreshold: 50000,
@@ -2035,6 +2037,43 @@ async function handleStmbCatchupCommand(namedArgs) {
   return "";
 }
 
+async function handleStmbTopicalCatchupCommand(namedArgs) {
+  if (guardPendingProgress()) return "";
+  try {
+    const topic = String(namedArgs?.topic ?? "").trim();
+    const interval = parseRequiredIntegerArg(namedArgs, "interval");
+    const startId = parseRequiredIntegerArg(namedArgs, "start");
+    const endId = parseRequiredIntegerArg(namedArgs, "end");
+
+    if (!topic || interval === null || startId === null || endId === null) {
+      toastr.error(
+        translate(
+          'Missing or invalid arguments. Use: /stmb-topical-catchup topic="<topic>" interval=<chunk size> start=<message id> end=<message id>',
+          "STMemoryBooks_TopicalCatchupUsage",
+        ),
+        translate("STMemoryBooks", "index.toast.title"),
+      );
+      return "";
+    }
+
+    await runTopicalClipCatchup({
+      topic,
+      keywords: String(namedArgs?.keywords ?? ""),
+      interval,
+      start: startId,
+      end: endId,
+    });
+  } catch (error) {
+    console.error("STMemoryBooks: /stmb-topical-catchup failed:", error);
+    toastr.error(
+      __st_t_tag`Failed to run /stmb-topical-catchup: ${error.message}`,
+      translate("STMemoryBooks", "index.toast.title"),
+    );
+  }
+
+  return "";
+}
+
 async function handleNextMemoryCommand(namedArgs, unnamedArgs) {
   if (guardPendingProgress()) return "";
   try {
@@ -2752,6 +2791,9 @@ function validateSettings(settings) {
   }
   if (settings.moduleSettings.topicalClipIncludeHiddenMessages === undefined) {
     settings.moduleSettings.topicalClipIncludeHiddenMessages = false;
+  }
+  if (typeof settings.moduleSettings.topicalCatchupReviewFinalDraft !== "boolean") {
+    settings.moduleSettings.topicalCatchupReviewFinalDraft = false;
   }
 
   // Validate lorebook name template
@@ -11078,6 +11120,7 @@ async function buildSettingsTemplateData({ includeSidePromptSets = false } = {})
     memoryBoundaryModeOptions: getMemoryBoundaryModeOptions(settings.moduleSettings.memoryBoundaryMode),
     unhideBeforeMemory: settings.moduleSettings.unhideBeforeMemory || false,
     topicalClipIncludeHiddenMessages: !!settings.moduleSettings.topicalClipIncludeHiddenMessages,
+    topicalCatchupReviewFinalDraft: !!settings.moduleSettings.topicalCatchupReviewFinalDraft,
     refreshEditor: settings.moduleSettings.refreshEditor,
     allowSceneOverlap: settings.moduleSettings.allowSceneOverlap,
     manualModeEnabled: settings.moduleSettings.manualModeEnabled,
@@ -11616,6 +11659,12 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
       return;
     }
 
+    if (e.target.matches("#stmb-topical-catchup-review-final-draft")) {
+      settings.moduleSettings.topicalCatchupReviewFinalDraft = e.target.checked;
+      saveSettingsDebounced();
+      return;
+    }
+
     if (e.target.matches("#stmb-copy-memory-books-on-branch")) {
       settings.moduleSettings.copyMemoryBooksOnBranch = e.target.checked;
       saveSettingsDebounced();
@@ -12093,6 +12142,9 @@ function persistMainPopupSettings(popupElement) {
   const topicalClipIncludeHiddenMessages =
     popupElement.querySelector("#stmb-topical-clip-include-hidden-messages")?.checked ??
     settings.moduleSettings.topicalClipIncludeHiddenMessages;
+  const topicalCatchupReviewFinalDraft =
+    popupElement.querySelector("#stmb-topical-catchup-review-final-draft")?.checked ??
+    settings.moduleSettings.topicalCatchupReviewFinalDraft;
   const refreshEditor =
     popupElement.querySelector("#stmb-refresh-editor")?.checked ??
     settings.moduleSettings.refreshEditor;
@@ -12236,6 +12288,10 @@ function persistMainPopupSettings(popupElement) {
   }
   if (topicalClipIncludeHiddenMessages !== settings.moduleSettings.topicalClipIncludeHiddenMessages) {
     settings.moduleSettings.topicalClipIncludeHiddenMessages = topicalClipIncludeHiddenMessages;
+    hasChanges = true;
+  }
+  if (topicalCatchupReviewFinalDraft !== settings.moduleSettings.topicalCatchupReviewFinalDraft) {
+    settings.moduleSettings.topicalCatchupReviewFinalDraft = topicalCatchupReviewFinalDraft;
     hasChanges = true;
   }
 
@@ -12581,6 +12637,62 @@ function registerSlashCommands() {
     ],
   });
 
+  const stmbTopicalCatchupCmd = SlashCommand.fromProps({
+    name: "stmb-topical-catchup",
+    callback: handleStmbTopicalCatchupCommand,
+    helpString: translate(
+      'Build one Topical Clip over a message range in chunks. Usage: /stmb-topical-catchup topic="Elara\'s sword" interval=50 start=0 end=600',
+      "STMemoryBooks_Slash_TopicalCatchup_Help",
+    ),
+    namedArgumentList: [
+      SlashCommandNamedArgument.fromProps({
+        name: "topic",
+        description: translate(
+          "Topic of the Topical Clip",
+          "STMemoryBooks_Slash_TopicalCatchup_ArgTopicDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.STRING],
+        isRequired: true,
+      }),
+      SlashCommandNamedArgument.fromProps({
+        name: "keywords",
+        description: translate(
+          "Comma-separated keywords (optional; defaults to the existing clip's keywords or the topic)",
+          "STMemoryBooks_Slash_TopicalCatchup_ArgKeywordsDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.STRING],
+        isRequired: false,
+      }),
+      SlashCommandNamedArgument.fromProps({
+        name: "interval",
+        description: translate(
+          "Chunk size (number of messages per chunk)",
+          "STMemoryBooks_Slash_Catchup_ArgIntervalDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.NUMBER],
+        isRequired: true,
+      }),
+      SlashCommandNamedArgument.fromProps({
+        name: "start",
+        description: translate(
+          "Starting message ID",
+          "STMemoryBooks_Slash_Catchup_ArgStartDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.NUMBER],
+        isRequired: true,
+      }),
+      SlashCommandNamedArgument.fromProps({
+        name: "end",
+        description: translate(
+          "Ending message ID",
+          "STMemoryBooks_Slash_Catchup_ArgEndDesc",
+        ),
+        typeList: [ARGUMENT_TYPE.NUMBER],
+        isRequired: true,
+      }),
+    ],
+  });
+
   const sidePromptCmd = SlashCommand.fromProps({
     name: "sideprompt",
     callback: handleSidePromptCommand,
@@ -12733,6 +12845,7 @@ function registerSlashCommands() {
   SlashCommandParser.addCommandObject(sceneMemoryCmd);
   SlashCommandParser.addCommandObject(nextMemoryCmd);
   SlashCommandParser.addCommandObject(stmbCatchupCmd);
+  SlashCommandParser.addCommandObject(stmbTopicalCatchupCmd);
   SlashCommandParser.addCommandObject(sidePromptCmd);
   SlashCommandParser.addCommandObject(sidePromptSetCmd);
   SlashCommandParser.addCommandObject(sidePromptMacroSetCmd);
