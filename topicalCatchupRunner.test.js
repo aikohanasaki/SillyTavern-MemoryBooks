@@ -133,10 +133,10 @@ function fixture({ entries = {}, responses = [], settings = {}, reviewResults = 
         getTopicalClipEntrySettings: () => ({}),
         getClipFormat: () => 'format',
         confirmTopicalClipTargetChangedCreateNew: async () => false,
-        saveTopicalClipDraft: async (saveContext, draft) => {
+        saveTopicalClipDraft: async (saveContext, draft, options = {}) => {
             const error = saveErrors.shift();
             if (error) throw error;
-            saves.push({ context: structuredClone(saveContext), draft });
+            saves.push({ context: structuredClone(saveContext), draft, options: { ...options } });
             let entry = saveContext.mode === 'update'
                 ? Object.values(store.entries).find(item => String(item.uid) === String(saveContext.targetUid))
                 : null;
@@ -168,6 +168,7 @@ test('auto mode creates on the first chunk and updates from the latest saved con
         ['update', 'A+B', 8],
     ]);
     assert.deepEqual(f.saves.map(save => save.context.mode), ['create', 'update', 'update']);
+    assert.deepEqual(f.saves.map(save => save.options.stopEpoch), [0, 0, 0]);
     assert.equal(f.saves[1].context.targetContentHash, 'hash:A');
     assert.equal(f.store.entries[100].content, 'A+B+C');
     assert.deepEqual([...f.store.entries[100].key], ['Sword']);

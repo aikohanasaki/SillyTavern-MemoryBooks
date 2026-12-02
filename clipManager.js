@@ -21,7 +21,7 @@ import { getEntryByTitle, isMemoryEntry, normalizeLorebookEntrySettings } from '
 import { validateLorebookRequirement } from './lorebookValidation.js';
 import { getHighestMemoryProcessed, getSceneMarkers } from './sceneManager.js';
 import { isSidePromptEntryTitle } from './sidePrompts.js';
-import { applySelectedRegex, requestCompletion } from './stmemory.js';
+import { applySelectedRegex, assertProviderDidNotTruncate, requestCompletion } from './stmemory.js';
 import { compileScene, createSceneRequest, toReadableText } from './chatcompile.js';
 import { validateChatSelection } from './chatSelection.js';
 import { showChatMessagePicker } from './chatMessagePicker.js';
@@ -1799,7 +1799,7 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
     } else if (oai_settings?.openai_max_tokens) {
         extra.max_tokens = oai_settings.openai_max_tokens;
     }
-    const { text } = await requestCompletion({
+    const { text, full } = await requestCompletion({
         api: connection.api,
         model: connection.model || '',
         temperature: connection.temperature ?? 0.3,
@@ -1813,7 +1813,20 @@ async function requestTopicalClipDraft(prompt, profileIndex, hasMessageSource = 
         chatCompletionPreset: connection.chatCompletionPreset || '',
         signal,
     });
-    const draft = String(text || '').trim();
+    // Same response handling as Side Prompts and Memory Assistance: reject truncated output,
+    // then apply the selected incoming regex before the draft can reach a lorebook.
+    assertProviderDidNotTruncate(full, text);
+    let responseText = text;
+    try {
+        const settings = extension_settings?.STMemoryBooks?.moduleSettings;
+        const selectedKeys = settings?.selectedRegexIncoming;
+        if (settings?.useRegex && Array.isArray(selectedKeys) && selectedKeys.length > 0) {
+            responseText = applySelectedRegex(text || '', selectedKeys);
+        }
+    } catch (e) {
+        console.warn('STMemoryBooks: Topical Clip incoming regex application failed', e);
+    }
+    const draft = String(responseText || '').trim();
     if (!draft) {
         throw new Error(tr('STMemoryBooks_TopicalClip_EmptyDraft', 'Generated draft is empty.'));
     }
@@ -1956,8 +1969,15 @@ async function saveTopicalClipDraft(context, draft, options = {}) {
 
     let result = null;
     const entrySettings = context.entrySettings?.enabled ? context.entrySettings : null;
+    // Catch-up passes its stop epoch so a /stmb-stop that lands while this save waits for the
+    // write lane or the lorebook load still prevents the write.
+    const throwIfSaveStopped = () => {
+        if (options.stopEpoch !== undefined) throwIfStmbStopped(options.stopEpoch);
+    };
     await withStmbWriteLane({ type: 'lorebook', name: lorebookName }, async () => {
+        throwIfSaveStopped();
         const freshLorebook = await loadWorldInfo(lorebookName);
+        throwIfSaveStopped();
         if (!freshLorebook?.entries) {
             throw new Error(tr('STMemoryBooks_Error_FailedToLoadLorebook', 'Failed to load lorebook'));
         }
@@ -3086,7 +3106,7 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
                 saveBase,
                 target,
                 buildTopicalCatchupMessageSource(sourceMessages, chunk.start, chunk.end),
-            ), body);
+            ), body, { stopEpoch: epoch });
             savedCount++;
             if (!targetUid) {
                 targetUid = getEntryStableId(getClipEntryByFinalTitle(result?.lorebookData, entryTitle));
