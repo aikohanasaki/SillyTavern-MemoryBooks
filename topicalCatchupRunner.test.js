@@ -30,13 +30,14 @@ class StopError extends Error {
  * `responses` are the model replies in request order; `reviewResults` are what the
  * final-review popup returns in order (a string to save, or null to cancel).
  */
-function fixture({ entries = {}, responses = [], settings = {}, reviewResults = [], saveErrors = [], stopAfterRequests = Infinity, onRequest = null } = {}) {
+function fixture({ entries = {}, responses = [], settings = {}, reviewResults = [], saveErrors = [], stopAfterRequests = Infinity, onRequest = null, onLorebookLookup = null } = {}) {
     const store = { entries: structuredClone(entries) };
     const prompts = [];
     const saves = [];
     const reviews = [];
     const toasts = [];
     let stopEpoch = 0;
+    const state = { chatRef: 'chat', stop: () => { stopEpoch++; } };
     let nextUid = 100;
     const chat = Array.from({ length: 10 }, (_, id) => ({ mes: `message ${id}` }));
     const findByTitle = data => Object.values(data.entries).find(entry => entry.comment === TITLE) || null;
@@ -70,7 +71,10 @@ function fixture({ entries = {}, responses = [], settings = {}, reviewResults = 
                 return this.result === null || this.result === undefined ? 0 : 1;
             }
         },
-        getDefaultCompactionLorebookName: async () => 'Book',
+        getDefaultCompactionLorebookName: async () => {
+            onLorebookLookup?.(state);
+            return 'Book';
+        },
         getTopicalClipPromptTemplate: () => '{{EXISTING_CLIP}} {{SOURCE_MESSAGES}}',
         validateTopicalClipPromptTemplate: () => null,
         topicalTemplateCarriesExistingClip,
@@ -79,7 +83,7 @@ function fixture({ entries = {}, responses = [], settings = {}, reviewResults = 
         loadWorldInfo: async () => structuredClone(store),
         getModuleSettings: () => ({ tokenWarningThreshold: 100000, ...settings }),
         getCompactionProfileIndex: () => 0,
-        getCurrentStmbChatRef: () => 'chat',
+        getCurrentStmbChatRef: () => state.chatRef,
         getStmbChatKey: ref => ref,
         makeTopicalClipHeadline: topic => `About ${topic}`,
         makeClipEntryTitle: headline => `${headline} [STMB Clip]`,
@@ -150,7 +154,7 @@ function fixture({ entries = {}, responses = [], settings = {}, reviewResults = 
         },
     });
     const run = vm.runInContext(`${runnerSource}\n;runTopicalClipCatchup`, context);
-    return { run, store, prompts, saves, reviews, toasts };
+    return { run, store, prompts, saves, reviews, toasts, state };
 }
 
 const args = { topic: 'Sword', interval: 4, start: 0, end: 9 };
@@ -259,4 +263,39 @@ test('preflight rejects ranges past the end of the chat and a second concurrent 
     assert.equal(await f.run(args), false);
     assert.equal(await first, true);
     assert.match(f.toasts.find(toast => /already running/.test(toast[1]))[1], /already running/);
+});
+
+test('an end far past the chat is rejected without building chunks', async () => {
+    const f = fixture({ responses: ['A'] });
+    assert.equal(await f.run({ topic: 'Sword', interval: 1, start: 0, end: 1e12 }), false);
+    assert.equal(f.prompts.length, 0);
+    assert.match(f.toasts.at(-1)[1], /valid message range/);
+});
+
+test('a stop issued during preflight cancels the run before any request', async () => {
+    const f = fixture({ responses: ['A', 'A+B', 'A+B+C'], onLorebookLookup: state => state.stop() });
+    assert.equal(await f.run(args), false);
+    assert.equal(f.prompts.length, 0);
+    assert.equal(f.saves.length, 0);
+});
+
+test('a chat switch during preflight cancels the run before reading messages', async () => {
+    const f = fixture({ responses: ['A', 'A+B', 'A+B+C'], onLorebookLookup: state => { state.chatRef = 'other chat'; } });
+    assert.equal(await f.run(args), false);
+    assert.equal(f.prompts.length, 0);
+    assert.match(f.toasts.at(-1)[1], /chat changed/);
+});
+
+test('a chat switch during generation keeps that chunk and stops before the next one', async () => {
+    const f = fixture({
+        responses: ['A', 'A+B', 'A+B+C'],
+        onRequest: (_store, count) => {
+            if (count === 1) f.state.chatRef = 'other chat';
+        },
+    });
+    assert.equal(await f.run(args), false);
+    assert.equal(f.prompts.length, 1);
+    assert.equal(f.saves.length, 1);
+    assert.equal(f.store.entries[100].content, 'A');
+    assert.match(f.toasts.at(-1)[1], /failed at messages 4-7: The chat changed/);
 });

@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: revisar el borrador final antes de guardar (si no, cada fragmento se guarda automáticamente)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "Ya hay un catch-up de Clip temático en curso.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "Este chat no tiene un Libro de Memoria utilizable. Vincula o selecciona uno antes de ejecutar /stmb-topical-catchup.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "El prompt del Clip temático debe incluir {{EXISTING_CLIP}} para el catch-up; de lo contrario, cada fragmento sobrescribiría el anterior.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "El prompt del Clip temático debe incluir {{EXISTING_CLIP}} o {{EXISTING_ENTRY_CONTENT}} para el catch-up; de lo contrario, cada fragmento sobrescribiría el anterior.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "No se pueden compilar los mensajes {{start}}-{{end}}: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "Los mensajes {{start}}-{{end}} se estiman en {{tokens}} tokens, por encima del umbral de advertencia de tokens ({{threshold}}). Aumenta el umbral o usa un intervalo más pequeño.",
   "STMemoryBooks_TopicalCatchup_Started": "Catch-up de Clip temático iniciado: {{count}} fragmentos para {{title}}.",

@@ -1094,7 +1094,7 @@ export const localeData_en = {
     'STMemoryBooks_TopicalCatchup_ReviewFinalDraft': '/stmb-topical-catchup: review the final draft before saving (otherwise each chunk saves automatically)',
     'STMemoryBooks_TopicalCatchup_AlreadyRunning': 'A Topical Clip catch-up is already running.',
     'STMemoryBooks_TopicalCatchup_NoLorebook': 'This chat has no usable Memory Book. Bind or select one before running /stmb-topical-catchup.',
-    'STMemoryBooks_TopicalCatchup_TemplateMissingExisting': 'The Topical Clip prompt must include {{EXISTING_CLIP}} for catch-up, or each chunk would overwrite the last.',
+    'STMemoryBooks_TopicalCatchup_TemplateMissingExisting': 'The Topical Clip prompt must include {{EXISTING_CLIP}} or {{EXISTING_ENTRY_CONTENT}} for catch-up, or each chunk would overwrite the last.',
     'STMemoryBooks_TopicalCatchup_ChunkCompileFailed': 'Messages {{start}}-{{end}} cannot be compiled: {{error}}',
     'STMemoryBooks_TopicalCatchup_ChunkOverThreshold': 'Messages {{start}}-{{end}} are estimated at {{tokens}} tokens, above the token warning threshold ({{threshold}}). Increase the threshold or use a smaller interval.',
     'STMemoryBooks_TopicalCatchup_Started': 'Topical Clip catch-up started: {{count}} chunks for {{title}}.',

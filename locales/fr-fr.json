@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup : vérifier le brouillon final avant l’enregistrement (sinon chaque bloc est enregistré automatiquement)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "Un rattrapage de clip thématique est déjà en cours.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "Ce chat n’a aucun Memory Book utilisable. Liez-en ou sélectionnez-en un avant d’exécuter /stmb-topical-catchup.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Le prompt du clip thématique doit contenir {{EXISTING_CLIP}} pour le rattrapage, sinon chaque bloc écraserait le précédent.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Le prompt du clip thématique doit contenir {{EXISTING_CLIP}} ou {{EXISTING_ENTRY_CONTENT}} pour le rattrapage, sinon chaque bloc écraserait le précédent.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "Impossible de compiler les messages {{start}}-{{end}} : {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "Les messages {{start}}-{{end}} sont estimés à {{tokens}} tokens, au-dessus du seuil d’avertissement de tokens ({{threshold}}). Augmentez le seuil ou utilisez un intervalle plus petit.",
   "STMemoryBooks_TopicalCatchup_Started": "Rattrapage de clip thématique lancé : {{count}} blocs pour {{title}}.",

@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: проверять итоговый черновик перед сохранением (иначе каждая часть сохраняется автоматически)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "Catch-up тематического фрагмента уже выполняется.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "В этом чате нет пригодной Книги Памяти. Привяжите или выберите её перед запуском /stmb-topical-catchup.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Для Catch-up промпт тематического фрагмента должен содержать {{EXISTING_CLIP}}, иначе каждая часть будет перезаписывать предыдущую.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Для Catch-up промпт тематического фрагмента должен содержать {{EXISTING_CLIP}} или {{EXISTING_ENTRY_CONTENT}}, иначе каждая часть будет перезаписывать предыдущую.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "Не удалось скомпилировать сообщения {{start}}-{{end}}: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "Сообщения {{start}}-{{end}} оцениваются в {{tokens}} токенов, что выше порога предупреждения о токенах ({{threshold}}). Увеличьте порог или используйте меньший интервал.",
   "STMemoryBooks_TopicalCatchup_Started": "Catch-up тематического фрагмента запущен: {{count}} частей для {{title}}.",

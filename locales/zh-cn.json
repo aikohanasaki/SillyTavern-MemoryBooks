@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup：保存前审阅最终草稿（否则每个分块都会自动保存）",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "主题摘录 Catch-up 已在运行中。",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "此聊天没有可用的记忆书。请在运行 /stmb-topical-catchup 前绑定或选择一本。",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-up 时主题摘录提示词必须包含 {{EXISTING_CLIP}}，否则每个分块都会覆盖上一个分块的内容。",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-up 时主题摘录提示词必须包含 {{EXISTING_CLIP}} 或 {{EXISTING_ENTRY_CONTENT}}，否则每个分块都会覆盖上一个分块的内容。",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "无法编译消息 {{start}}-{{end}}：{{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "消息 {{start}}-{{end}} 预计为 {{tokens}} tokens，高于 token 警告阈值（{{threshold}}）。请提高阈值或使用更小的间隔。",
   "STMemoryBooks_TopicalCatchup_Started": "主题摘录 Catch-up 已开始：{{title}} 共 {{count}} 个分块。",

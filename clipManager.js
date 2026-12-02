@@ -524,7 +524,12 @@ function shouldRefreshEditor() {
 async function saveLorebook(lorebookName, lorebookData) {
     await saveWorldInfo(lorebookName, lorebookData, true);
     if (shouldRefreshEditor()) {
-        await Promise.resolve(reloadEditor(lorebookName));
+        // The write above is already committed; a failed editor refresh must not be reported as a failed save.
+        try {
+            await Promise.resolve(reloadEditor(lorebookName));
+        } catch (error) {
+            console.warn(`${MODULE_NAME}: Lorebook saved, but refreshing the editor failed:`, error);
+        }
     }
 }
 
@@ -2869,6 +2874,15 @@ export async function runTopicalClipCatchup(options = {}) {
 
 async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, start, end } = {}) {
     const toastTitle = 'STMemoryBooks';
+    // Captured before any await: the run belongs to the chat it was started in, and a stop
+    // issued during preflight must still cancel it.
+    const chatKey = getStmbChatKey(getCurrentStmbChatRef());
+    const epoch = getStmbStopEpoch();
+    const assertSameChat = () => {
+        if (getStmbChatKey(getCurrentStmbChatRef()) !== chatKey) {
+            throw new Error(tr('STMemoryBooks_TopicalCatchup_ChatChanged', 'The chat changed during catch-up.'));
+        }
+    };
     const cleanTopic = String(topic || '').trim();
     if (!cleanTopic) {
         toastr.error(tr('STMemoryBooks_TopicalClip_EmptyTopic', 'Topic is required.'), toastTitle);
@@ -2888,8 +2902,9 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
         toastr.error(tr('STMemoryBooks_CatchupInvalidInterval', 'Interval must be a positive whole number.'), toastTitle);
         return false;
     }
-    const chunks = buildTopicalCatchupChunks(start, end, interval);
-    if (!chunks || end >= chat.length) {
+    // Bound the range by the chat before building chunks, so a huge end cannot allocate an enormous list.
+    const chunks = Number.isInteger(end) && end < chat.length ? buildTopicalCatchupChunks(start, end, interval) : null;
+    if (!chunks) {
         toastr.error(tr('STMemoryBooks_TopicalClip_InvalidMessageRange', 'Enter a valid message range within the current chat.'), toastTitle);
         return false;
     }
@@ -2907,7 +2922,7 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
         return false;
     }
     if (!topicalTemplateCarriesExistingClip(template)) {
-        toastr.error(tr('STMemoryBooks_TopicalCatchup_TemplateMissingExisting', 'The Topical Clip prompt must include {{EXISTING_CLIP}} for catch-up, or each chunk would overwrite the last.'), toastTitle);
+        toastr.error(tr('STMemoryBooks_TopicalCatchup_TemplateMissingExisting', 'The Topical Clip prompt must include {{EXISTING_CLIP}} or {{EXISTING_ENTRY_CONTENT}} for catch-up, or each chunk would overwrite the last.'), toastTitle);
         return false;
     }
 
@@ -2927,7 +2942,15 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
     const reviewFinalDraft = !!settings.topicalCatchupReviewFinalDraft;
     const threshold = Number.parseInt(settings.tokenWarningThreshold, 10) || 30000;
     const profileIndex = getCompactionProfileIndex();
-    const chatKey = getStmbChatKey(getCurrentStmbChatRef());
+    try {
+        throwIfStmbStopped(epoch);
+        assertSameChat();
+    } catch (error) {
+        toastr.error(isStmbStopError(error)
+            ? tr('STMemoryBooks_Stop_Stopped', 'STMB generation manually stopped by user.')
+            : error.message, toastTitle);
+        return false;
+    }
 
     const initialTargetEntry = getClipEntryByFinalTitle(lorebookData, entryTitle);
     const initialTarget = snapshotTopicalCatchupTarget(initialTargetEntry);
@@ -2968,7 +2991,6 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
         }
     }
 
-    const epoch = getStmbStopEpoch();
     const saveBase = { lorebookName, topic: cleanTopic, keywords: topicKeywords };
     let targetUid = initialTarget?.uid ?? null;
     let reviewDraft = null;
@@ -3015,9 +3037,7 @@ async function runTopicalClipCatchupLocked({ topic, keywords = '', interval, sta
 
             // No await between this check and compileScene, so the chunk is read from the chat the run started in.
             throwIfStmbStopped(epoch);
-            if (getStmbChatKey(getCurrentStmbChatRef()) !== chatKey) {
-                throw new Error(tr('STMemoryBooks_TopicalCatchup_ChatChanged', 'The chat changed during catch-up.'));
-            }
+            assertSameChat();
             const sourceMessages = compileScene(createSceneRequest(chunk.start, chunk.end), { includeHiddenMessages });
             const prompt = buildTopicalClipPrompt({
                 mode: existingClip || target ? 'update' : 'create',

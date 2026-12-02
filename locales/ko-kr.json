@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: 저장하기 전에 최종 초안 검토(끄면 각 청크가 자동으로 저장됨)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "주제별 클립 Catch-Up가 이미 실행 중입니다.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "이 채팅에 사용할 수 있는 메모리 북이 없습니다. /stmb-topical-catchup을 실행하기 전에 메모리 북을 연결하거나 선택하세요.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-Up를 하려면 주제별 클립 프롬프트에 {{EXISTING_CLIP}}이 포함되어야 합니다. 그렇지 않으면 각 청크가 이전 내용을 덮어씁니다.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-Up를 하려면 주제별 클립 프롬프트에 {{EXISTING_CLIP}} 또는 {{EXISTING_ENTRY_CONTENT}}이 포함되어야 합니다. 그렇지 않으면 각 청크가 이전 내용을 덮어씁니다.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "메시지 {{start}}-{{end}}을(를) 컴파일할 수 없습니다: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "메시지 {{start}}-{{end}}은(는) {{tokens}} 토큰으로 추정되어 토큰 경고 임계값({{threshold}})을 초과합니다. 임계값을 높이거나 더 작은 간격을 사용하세요.",
   "STMemoryBooks_TopicalCatchup_Started": "주제별 클립 Catch-Up 시작: {{title}}에 대해 {{count}}개 청크.",

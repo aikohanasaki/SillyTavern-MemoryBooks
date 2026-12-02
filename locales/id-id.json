@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: tinjau draf akhir sebelum menyimpan (jika tidak, setiap chunk disimpan otomatis)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "Catch-up Klip Topikal sedang berjalan.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "Obrolan ini tidak memiliki Buku Memori yang dapat digunakan. Tautkan atau pilih satu sebelum menjalankan /stmb-topical-catchup.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Prompt Klip Topikal harus menyertakan {{EXISTING_CLIP}} untuk catch-up, jika tidak setiap chunk akan menimpa chunk sebelumnya.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Prompt Klip Topikal harus menyertakan {{EXISTING_CLIP}} atau {{EXISTING_ENTRY_CONTENT}} untuk catch-up, jika tidak setiap chunk akan menimpa chunk sebelumnya.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "Pesan {{start}}-{{end}} tidak dapat dikompilasi: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "Pesan {{start}}-{{end}} diperkirakan {{tokens}} token, di atas ambang peringatan token ({{threshold}}). Naikkan ambang atau gunakan interval yang lebih kecil.",
   "STMemoryBooks_TopicalCatchup_Started": "Catch-up Klip Topikal dimulai: {{count}} chunk untuk {{title}}.",

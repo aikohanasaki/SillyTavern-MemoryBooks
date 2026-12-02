@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: Endgültigen Entwurf vor dem Speichern prüfen (sonst wird jeder Chunk automatisch gespeichert)",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "Ein Themen-Clip-Catch-up läuft bereits.",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "Dieser Chat hat kein verwendbares Memory-Book. Verknüpfe oder wähle eines, bevor du /stmb-topical-catchup ausführst.",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Der Themen-Clip-Prompt muss {{EXISTING_CLIP}} für den Catch-up enthalten, sonst würde jeder Chunk den vorherigen überschreiben.",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Der Themen-Clip-Prompt muss {{EXISTING_CLIP}} oder {{EXISTING_ENTRY_CONTENT}} für den Catch-up enthalten, sonst würde jeder Chunk den vorherigen überschreiben.",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "Nachrichten {{start}}-{{end}} können nicht zusammengestellt werden: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "Nachrichten {{start}}-{{end}} werden auf {{tokens}} Tokens geschätzt und liegen über der Token-Warnschwelle ({{threshold}}). Erhöhe die Schwelle oder verwende ein kleineres Intervall.",
   "STMemoryBooks_TopicalCatchup_Started": "Themen-Clip-Catch-up gestartet: {{count}} Chunks für {{title}}.",

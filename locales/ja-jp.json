@@ -1602,7 +1602,7 @@
   "STMemoryBooks_TopicalCatchup_ReviewFinalDraft": "/stmb-topical-catchup: 保存前に最終ドラフトを確認する（オフの場合、各チャンクは自動保存されます）",
   "STMemoryBooks_TopicalCatchup_AlreadyRunning": "トピッククリップのCatch-Upはすでに実行中です。",
   "STMemoryBooks_TopicalCatchup_NoLorebook": "このチャットには使用できるメモリーブックがありません。/stmb-topical-catchup を実行する前に、メモリーブックを紐付けるか選択してください。",
-  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-Upにはトピッククリップのプロンプトに{{EXISTING_CLIP}}が必要です。ないと各チャンクが前の内容を上書きします。",
+  "STMemoryBooks_TopicalCatchup_TemplateMissingExisting": "Catch-Upにはトピッククリップのプロンプトに{{EXISTING_CLIP}}または{{EXISTING_ENTRY_CONTENT}}が必要です。ないと各チャンクが前の内容を上書きします。",
   "STMemoryBooks_TopicalCatchup_ChunkCompileFailed": "メッセージ{{start}}-{{end}}をコンパイルできません: {{error}}",
   "STMemoryBooks_TopicalCatchup_ChunkOverThreshold": "メッセージ{{start}}-{{end}}は{{tokens}}トークンと推定され、トークン警告しきい値（{{threshold}}）を超えています。しきい値を上げるか、より小さい間隔を使用してください。",
   "STMemoryBooks_TopicalCatchup_Started": "トピッククリップのCatch-Upを開始しました: {{title}}に{{count}}チャンク。",
