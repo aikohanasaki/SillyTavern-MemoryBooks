@@ -7,7 +7,7 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 ← [Back to README](readme.md)
 
-## v9.6.0 (November 25, 2026)
+## v9.6.0 (December 10, 2026)
 - Memory Books prompts can now be re-ordered via the Advanced button.
 
 ## v9.5.0 (November 25, 2026)

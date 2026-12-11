@@ -37,7 +37,7 @@ async function showPromptBlockOrderPopup(type) {
         <h3>${escapeHtml(translate('Prompt Block Order', 'STMemoryBooks_PromptOrder_Title'))}</h3>
         <p>${escapeHtml(translate('This order applies to every prompt of this type.', 'STMemoryBooks_PromptOrder_Help'))}</p>
         <div data-stmb-prompt-blocks></div>
-        <button type="button" class="menu_button" data-stmb-prompt-order-reset>
+        <button type="button" class="menu_button whitespacenowrap" data-stmb-prompt-order-reset>
             ${escapeHtml(translate('Reset to Default', 'STMemoryBooks_Compaction_ResetPrompt'))}
         </button>`;
     const popup = new Popup(content, POPUP_TYPE.CONFIRM, '', {
