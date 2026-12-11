@@ -56,8 +56,10 @@ async function showPromptBlockOrderPopup(type) {
     renderRows(initial);
     popup.dlg.querySelector('[data-stmb-prompt-order-reset]').addEventListener('click', () => renderRows(defaults));
 
+    // Showing the popup attaches the cloned dialog to the document before jQuery UI measures the list.
+    const showPromise = popup.show();
     const sortable = $(list).sortable({ delay: getSortableDelay(), handle: '.drag-handle' });
-    const result = await popup.show();
+    const result = await showPromise;
     sortable.sortable('destroy');
     if (result !== POPUP_RESULT.AFFIRMATIVE) return;
 
