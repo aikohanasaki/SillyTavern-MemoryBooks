@@ -1,6 +1,7 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { advancedPromptOrderButton, bindPromptBlockOrderButton } from './promptBlockOrderPopup.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
 import { DOMPurify } from '../../../../lib.js';
 import { escapeHtml } from '../../../utils.js';
@@ -1656,6 +1657,7 @@ export async function showSidePromptsPopup() {
 
         // Action buttons
         content += '<div class="buttons_block justifyCenter gap10px whitespacenowrap">';
+        content += advancedPromptOrderButton();
         content += `<button id="stmb-sp-new" class="menu_button whitespacenowrap">${escapeHtml(translate('New', 'STMemoryBooks_SidePrompts_New'))}</button>`;
         content += `<button id="stmb-sp-review-entries" class="menu_button whitespacenowrap">${escapeHtml(translate('Compact / Review', 'STMemoryBooks_Clip_CompactReview'))}</button>`;
         content += `<button id="stmb-sp-export" class="menu_button whitespacenowrap">${escapeHtml(translate('Export JSON', 'STMemoryBooks_SidePrompts_ExportJSON'))}</button>`;
@@ -1898,6 +1900,7 @@ export async function showSidePromptsPopup() {
 
         // Prepare and show popup
         attachHandlers();
+        bindPromptBlockOrderButton(popup, 'sidePrompt');
         // Initial render BEFORE show so the table appears immediately
         await refreshList(popup);
         await popup.show();

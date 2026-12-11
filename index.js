@@ -17,6 +17,7 @@ import {
   streamingProcessor,
   settings as st_settings,
 } from "../../../../script.js";
+import { advancedPromptOrderButton, bindPromptBlockOrderButton } from './promptBlockOrderPopup.js';
 import { Popup, POPUP_TYPE, POPUP_RESULT } from "../../../popup.js";
 import {
   extension_settings,
@@ -8159,6 +8160,7 @@ async function showPromptManagerPopup() {
     // Action buttons
     content +=
       '<div class="buttons_block justifyCenter gap10px whitespacenowrap">';
+    content += advancedPromptOrderButton();
     content +=
       '<button id="stmb-pm-new" class="menu_button whitespacenowrap" data-i18n="STMemoryBooks_PromptManager_New">➕ New Preset</button>';
     content +=
@@ -8187,6 +8189,7 @@ async function showPromptManagerPopup() {
     }));
 
     // Attach handlers before showing the popup to ensure interactivity
+    bindPromptBlockOrderButton(popup, 'summary');
     setupPromptManagerEventHandlers(popup);
 
     // Initial render of presets table using Handlebars
@@ -8844,6 +8847,7 @@ async function showArcPromptManagerPopup() {
     // Action buttons
     content +=
       '<div class="buttons_block justifyCenter gap10px whitespacenowrap">';
+    content += advancedPromptOrderButton();
     content +=
       '<button id="stmb-apm-new" class="menu_button whitespacenowrap" data-i18n="STMemoryBooks_ArcPromptManager_New">➕ New Consolidation Preset</button>';
     content +=
@@ -8867,6 +8871,7 @@ async function showArcPromptManagerPopup() {
     }));
 
     // Attach handlers before showing the popup
+    bindPromptBlockOrderButton(popup, 'consolidation');
     setupArcPromptManagerEventHandlers(popup);
 
     // Initial render of presets table using existing template

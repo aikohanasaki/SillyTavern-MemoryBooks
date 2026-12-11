@@ -103,7 +103,7 @@ test('captured memory policy selects ordinary prompts even when the profile enab
     });
     const buildPrompt = loadFunction('./stmemory.js', 'buildPrompt', {
         getGroupMemoryProfile, getEffectivePrompt, substituteParams: value => value,
-        resolveAdditionalContextEntries: async () => ({ entries: [] }), formatSceneForAI: () => 'Alice: hello',
+        resolveAdditionalContextEntries: async () => ({ entries: [] }), formatSummaryPrompt: (_messages, instructions) => instructions + '\n\nAlice: hello',
         extension_settings: {},
     });
     for (const enabled of [false, true]) {
