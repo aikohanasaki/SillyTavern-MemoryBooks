@@ -1998,7 +1998,9 @@ async function saveTopicalClipDraft(context, draft, options = {}) {
                 throw staleError;
             }
             if (!!target.disable !== !!context.targetDisabled) {
-                throw new Error(tr('STMemoryBooks_TopicalClip_TargetChanged', 'The selected Clip changed after draft generation.'));
+                const staleError = new Error(tr('STMemoryBooks_TopicalClip_TargetChanged', 'The selected Clip changed after draft generation.'));
+                staleError.code = 'TOPICAL_CLIP_TARGET_CHANGED';
+                throw staleError;
             }
 
             const headline = getClipHeadlineFromTitle(target.comment || makeTopicalClipHeadline(topic));
