@@ -124,6 +124,7 @@ function topicalFixture(settings, failRegex = false) {
         oai_settings: {},
         resolveCompactionProfileConnection: () => ({ api: 'test' }),
         requestCompletion: async args => { requests.push(args); return { text: 'Draft' }; },
+        assertProviderDidNotTruncate: () => {},
         applySelectedRegex: (text, keys, options) => {
             assert.equal(options.throwOnError, true);
             assert.deepEqual(keys, ['out']);

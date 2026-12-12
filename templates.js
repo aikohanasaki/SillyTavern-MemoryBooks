@@ -263,6 +263,10 @@ export const generalSettingsTemplate = Handlebars.compile(`
             <input type="checkbox" id="stmb-show-floating-clip-button" {{#if showFloatingClipButton}}checked{{/if}}>
             <span data-i18n="STMemoryBooks_ShowFloatingClipButton">Show floating Clip button when text is highlighted</span>
         </label>
+        <label class="checkbox_label">
+            <input type="checkbox" id="stmb-topical-catchup-review-final-draft" {{#if topicalCatchupReviewFinalDraft}}checked{{/if}}>
+            <span data-i18n="STMemoryBooks_TopicalCatchup_ReviewFinalDraft">/stmb-topical-catchup: review the final draft before saving (otherwise each chunk saves automatically)</span>
+        </label>
         <label for="stmb-memory-boundary-mode">
             <span data-i18n="STMemoryBooks_MemoryBoundaryMode">Memory boundary indicator</span>
             <small class="opacity50p" data-i18n="STMemoryBooks_MemoryBoundaryModeDesc">Show a chat divider, a jump button, or both at the Memory Books processed boundary.</small>
