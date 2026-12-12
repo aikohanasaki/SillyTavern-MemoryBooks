@@ -7,6 +7,7 @@ import { getStreamingReply, oai_settings, ZAI_ENDPOINT } from '../../../openai.j
 import EventSourceStream from '../../../sse-stream.js';
 import { runRegexScript, getRegexScripts } from '../../../extensions/regex/engine.js';
 import { groups } from '../../../group-chats.js';
+import { resolvePromptBlockOrder } from './promptBlockOrder.js';
 import { extension_settings, getContext } from '../../../extensions.js';
 import { translate } from '../../../i18n.js';
 import dirtyJson from 'dirty-json';
@@ -1534,15 +1535,15 @@ export function appendAdditionalContextSection(sceneHeader, additionalContextEnt
 }
 
 /**
- * Formats the array of scene messages into a single text block for the AI.
+ * Formats instructions and scene messages into a single prompt for the AI.
  * @private
  * @param {Array<Object>} messages - The messages from the compiled scene.
- * @param {Object} metadata - The metadata from the compiled scene.
+ * @param {string} instructions - The processed prompt instructions.
  * @param {Array<Object>} previousSummariesContext - Previous summaries for context (optional).
  * @param {Array<Object>} additionalContextEntries - Explicit profile-selected lorebook entries.
- * @returns {string} A formatted string representing the chat scene.
+ * @returns {string} The assembled summary prompt before outgoing regex processing.
  */
-function formatSceneForAI(messages, metadata, previousSummariesContext = [], additionalContextEntries = []) {
+function formatSummaryPrompt(messages, instructions, previousSummariesContext = [], additionalContextEntries = []) {
     const messageLines = messages.map(message => {
         const speaker = message.name || translate(
             'Unknown',
@@ -1552,58 +1553,70 @@ function formatSceneForAI(messages, metadata, previousSummariesContext = [], add
         return content ? `${speaker}: ${content}` : null;
     }).filter(Boolean); // Filter out any empty/null messages
         
-    const sceneHeader = [
-        ""
-    ];
-    
-    appendAdditionalContextSection(sceneHeader, additionalContextEntries);
+    const order = resolvePromptBlockOrder('summary', extension_settings?.STMemoryBooks?.moduleSettings?.promptBlockOrders?.summary);
+    const additionalContext = [];
+    const previousMemories = [];
+    const sceneTranscript = [];
+    appendAdditionalContextSection(additionalContext, additionalContextEntries);
 
     // Add previous memories context if available
     if (previousSummariesContext && previousSummariesContext.length > 0) {
-        sceneHeader.push(translate(
+        previousMemories.push(translate(
             "=== PREVIOUS SCENE CONTEXT (DO NOT PROCESS) ===",
             "STMemoryBooks_PromptFrame_PreviousMemoryContextStart",
         ));
-        sceneHeader.push(translate(
+        previousMemories.push(translate(
             "These are previous memories for context only. Do NOT include them in your new memory:",
             "STMemoryBooks_PromptFrame_PreviousMemoryContextInstruction",
         ));
-        sceneHeader.push("");
+        previousMemories.push("");
         
         previousSummariesContext.forEach((memory, index) => {
-            sceneHeader.push(tr(
+            previousMemories.push(tr(
                 "STMemoryBooks_PromptFrame_ContextLabel",
                 "Context {{number}} - {{title}}:",
                 { number: index + 1, title: memory.title },
             ));
-            sceneHeader.push(memory.content);
+            previousMemories.push(memory.content);
             if (memory.keywords && memory.keywords.length > 0) {
-                sceneHeader.push(
+                previousMemories.push(
                     `${translate("Keywords", "STMemoryBooks_PromptFrame_KeywordsLabel")}: ${memory.keywords.join(', ')}`,
                 );
             }
-            sceneHeader.push("");
+            previousMemories.push("");
         });
         
-        sceneHeader.push(translate(
-            "=== END PREVIOUS SCENE CONTEXT - PROCESS ONLY THE SCENE BELOW ===",
-            "STMemoryBooks_PromptFrame_PreviousMemoryContextEnd",
-        ));
-        sceneHeader.push("");
+        const transcriptFollows = order.indexOf('sceneTranscript') > order.indexOf('previousMemories');
+        previousMemories.push(transcriptFollows
+            ? translate(
+                "=== END PREVIOUS SCENE CONTEXT - PROCESS ONLY THE SCENE BELOW ===",
+                "STMemoryBooks_PromptFrame_PreviousMemoryContextEnd",
+            )
+            : translate(
+                "=== END PREVIOUS SCENE CONTEXT - PROCESS ONLY THE SCENE TRANSCRIPT ===",
+                "STMemoryBooks_PromptOrder_PreviousContextEnd",
+            ));
+        previousMemories.push("");
     }
 
-    sceneHeader.push(translate(
+    sceneTranscript.push(translate(
         "=== SCENE TRANSCRIPT ===",
         "STMemoryBooks_PromptFrame_SceneTranscriptStart",
     ));
-    sceneHeader.push(...messageLines);
-    sceneHeader.push("");
-    sceneHeader.push(translate(
+    sceneTranscript.push(...messageLines);
+    sceneTranscript.push("");
+    sceneTranscript.push(translate(
         "=== END SCENE ===",
         "STMemoryBooks_PromptFrame_SceneTranscriptEnd",
     ));
     
-    return sceneHeader.join('\n');
+    const blocks = {
+        instructions: [instructions, '', ''],
+        additionalContext,
+        previousMemories,
+        sceneTranscript,
+    };
+    return order.flatMap(block => blocks[block]).join('\n');
 }
 
 /**
@@ -1638,12 +1651,8 @@ async function buildPrompt(compiledScene, profile) {
     const processedSystemPrompt = substituteParams(systemPrompt, metadata.userName, metadata.characterName)
         .replace(/\{\{\s*group\s*\}\}/gi, () => groupName);
     
-    // Build scene text for user prompt
     const additionalContext = await resolveAdditionalContextEntries(profile, compiledScene);
-    const sceneText = formatSceneForAI(messages, metadata, previousSummariesContext, additionalContext.entries);
-    
-    // Combine system prompt and scene
-    const finalPrompt = `${processedSystemPrompt}\n\n${sceneText}`;
+    const finalPrompt = formatSummaryPrompt(messages, processedSystemPrompt, previousSummariesContext, additionalContext.entries);
 
     // Apply user-selected outgoing regex scripts (bypass engine gating)
     try {

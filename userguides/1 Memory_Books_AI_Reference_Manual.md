@@ -1939,6 +1939,18 @@ Controls prompts used to group lower-tier entries into higher-tier summaries and
 
 The regeneration-only consolidation preset cannot be used for ordinary consolidation.
 
+### Advanced prompt block order
+
+Open **Advanced** from the Summary Prompt Manager, **Trackers & Side Prompts**, or the Consolidation Prompt Manager. Drag blocks by their handles, then click **Save**. Each manager saves one order for all chats and prompts of that type. Blocks without content are skipped at generation time.
+
+| Manager | Default prompt block order |
+| --- | --- |
+| Summary Prompt Manager | Instructions → Additional Context → Previous Memories → Scene Transcript |
+| Trackers & Side Prompts | Instructions → Prior Entry → Previous Memories → Additional Context → Scene Text → Response Format |
+| Consolidation Prompt Manager | Instructions → Accepted Summaries → Previous Summary → Source Entries |
+
+Click **Reset to Default** and then **Save** to restore the original order. **Cancel** or closing the dialog discards edits. The saved order is an extension setting shared by the presets of its type. Side Prompt Set row order still determines which Side Prompt runs first.
+
 ### Import and localization behavior
 
 Built-in prompts can be recreated in the current app locale. Back up locally modified built-ins before recreating them.

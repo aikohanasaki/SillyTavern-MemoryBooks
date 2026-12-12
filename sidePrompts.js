@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import { chat, chat_metadata } from '../../../../script.js';
+import { resolvePromptBlockOrder } from './promptBlockOrder.js';
 import { extension_settings } from '../../../extensions.js';
 import { loadWorldInfo, world_names } from '../../../world-info.js';
 import { toReadableText } from './chatcompile.js';
@@ -227,26 +228,30 @@ async function resolveSidePromptAdditionalContextEntries(tpl) {
 }
 
 function buildPrompt(templatePrompt, priorContent, compiledScene, responseFormat, previousSummaries = [], runtimeMacros = {}, additionalContextEntries = []) {
-    const parts = [];
-    parts.push(applySidePromptMacros(templatePrompt, runtimeMacros));
+    const instructions = [applySidePromptMacros(templatePrompt, runtimeMacros)];
+    const priorEntry = [];
+    const previousMemories = [];
+    const additionalContext = [];
+    const scene = [];
+    const format = [];
     if (priorContent && String(priorContent).trim()) {
-        parts.push(`\n${translate(
+        priorEntry.push(`\n${translate(
             '=== PRIOR ENTRY ===',
             'STMemoryBooks_PromptFrame_SidePriorEntryStart',
         )}\n`);
-        parts.push(String(priorContent));
+        priorEntry.push(String(priorContent));
     }
     if (Array.isArray(previousSummaries) && previousSummaries.length > 0) {
-        parts.push(`\n${translate(
+        previousMemories.push(`\n${translate(
             '=== PREVIOUS SCENE CONTEXT (DO NOT PROCESS) ===',
             'STMemoryBooks_PromptFrame_SidePreviousContextStart',
         )}\n`);
-        parts.push(`${translate(
+        previousMemories.push(`${translate(
             'These are previous memories for context only. Do NOT include them in your new output.',
             'STMemoryBooks_PromptFrame_SidePreviousContextInstruction',
         )}\n\n`);
         previousSummaries.forEach((m, i) => {
-            parts.push(`${tr(
+            previousMemories.push(`${tr(
                 'STMemoryBooks_PromptFrame_ContextLabel',
                 'Context {{number}} - {{title}}:',
                 {
@@ -254,35 +259,41 @@ function buildPrompt(templatePrompt, priorContent, compiledScene, responseFormat
                     title: m.title || translate('Memory', 'STMemoryBooks_Compaction_TypeMemory'),
                 },
             )}\n`);
-            parts.push(`${m.content || ''}\n`);
+            previousMemories.push(`${m.content || ''}\n`);
             if (Array.isArray(m.keywords) && m.keywords.length) {
-                parts.push(
+                previousMemories.push(
                     `${translate('Keywords', 'STMemoryBooks_PromptFrame_KeywordsLabel')}: ${m.keywords.join(', ')}\n`,
                 );
             }
-            parts.push('\n');
+            previousMemories.push('\n');
         });
-        parts.push(`${translate(
+        previousMemories.push(`${translate(
             '=== END PREVIOUS SCENE CONTEXT ===',
             'STMemoryBooks_PromptFrame_SidePreviousContextEnd',
         )}\n`);
     }
-    appendSidePromptAdditionalContext(parts, additionalContextEntries);
+    appendSidePromptAdditionalContext(additionalContext, additionalContextEntries);
     // Derive scene text from the compiled scene here to keep a single source of truth
     const sceneText = compiledScene ? toReadableText(compiledScene) : '';
-    parts.push(`\n${translate(
+    scene.push(`\n${translate(
         '=== SCENE TEXT ===',
         'STMemoryBooks_PromptFrame_SideSceneTextStart',
     )}\n`);
-    parts.push(sceneText);
+    scene.push(sceneText);
     if (responseFormat && String(responseFormat).trim()) {
-        parts.push(`\n${translate(
+        format.push(`\n${translate(
             '=== RESPONSE FORMAT ===',
             'STMemoryBooks_PromptFrame_SideResponseFormatStart',
         )}\n`);
-        parts.push(applySidePromptMacros(responseFormat, runtimeMacros).trim());
+        format.push(applySidePromptMacros(responseFormat, runtimeMacros).trim());
     }
-    const finalPrompt = parts.join('');
+    const order = resolvePromptBlockOrder('sidePrompt', extension_settings?.STMemoryBooks?.moduleSettings?.promptBlockOrders?.sidePrompt);
+    const blocks = { instructions, priorEntry, previousMemories, additionalContext, sceneText: scene, responseFormat: format };
+    // Generated blocks carry their own leading separators.
+    if (order.slice(0, order.indexOf('instructions')).some(block => blocks[block].length)) {
+        instructions.unshift('\n');
+    }
+    const finalPrompt = order.flatMap(block => blocks[block]).join('');
 
     // Apply the same explicit outgoing regex selection flow used by memories.
     try {

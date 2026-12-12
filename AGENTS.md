@@ -19,6 +19,6 @@
 
 # READ-ONLY References
 
-- SillyTavern base/upstream: "D:\ST\SillyTavern"
-- Aikobots v2: "C:\Users\alcho\Aikobots Code\Aikobots"
-- SillyTavern-LorebookOrdering (STLO): "C:\Users\alcho\Aikobots Code\SillyTavern-LorebookOrdering"
+- SillyTavern base/upstream: "C:\Github\SillyTavern"
+- Aikobots v2: "C:\Github\Aikobots"
+- SillyTavern-LorebookOrdering (STLO): "C:\Github\SillyTavern-LorebookOrdering"

@@ -19,6 +19,7 @@ import {
   normalizeLorebookEntrySettings,
   upsertLorebookEntriesBatch,
 } from "./addlore.js";
+import { resolvePromptBlockOrder } from './promptBlockOrder.js';
 import { extension_settings } from "../../../extensions.js";
 import { reloadEditor } from '../../../world-info.js';
 import { translate } from '../../../i18n.js';
@@ -472,6 +473,7 @@ export function buildSummaryAnalysisPrompt({
   previousOrder = null,
   promptText = null,
   targetTier = 1,
+  blockOrder = extension_settings?.STMemoryBooks?.moduleSettings?.promptBlockOrders?.consolidation,
 }) {
   const header = resolveSummaryPromptPlaceholders(
     promptText || getDefaultArcPrompt(),
@@ -482,10 +484,12 @@ export function buildSummaryAnalysisPrompt({
   const childPlural =
     /y$/i.test(childTierLabel) ? `${childTierLabel.slice(0, -1)}ies` : `${childTierLabel}s`;
   const childPluralLabel = childPlural.toUpperCase();
-  const lines = [];
+  const acceptedSummaries = [];
+  const previous = [];
+  const sourceEntries = [];
   const locked = Array.isArray(lockedSummaries) ? lockedSummaries : [];
   if (locked.length > 0) {
-    lines.push(
+    acceptedSummaries.push(
       tr(
         "STMemoryBooks_Consolidation_AcceptedSummariesStart",
         "=== ACCEPTED {{tier}} SUMMARIES (CANON — DO NOT REWRITE, DO NOT DUPLICATE) ===",
@@ -496,21 +500,21 @@ export function buildSummaryAnalysisPrompt({
       const title = String(item?.title || `${getSummaryTierLabel(targetTier)} ${idx + 1}`).trim();
       const summary = String(item?.summary || item?.content || "").trim();
       if (!summary) return;
-      lines.push(`--- ${title} ---`);
-      lines.push(summary);
-      lines.push("");
+      acceptedSummaries.push(`--- ${title} ---`);
+      acceptedSummaries.push(summary);
+      acceptedSummaries.push("");
     });
-    lines.push(
+    acceptedSummaries.push(
       tr(
         "STMemoryBooks_Consolidation_AcceptedSummariesEnd",
         "=== END ACCEPTED {{tier}} SUMMARIES ===",
         { tier: targetLabel },
       ),
     );
-    lines.push("");
+    acceptedSummaries.push("");
   }
   if (previousSummary) {
-    lines.push(
+    previous.push(
       tr(
         "STMemoryBooks_Consolidation_PreviousSummaryStart",
         "=== PREVIOUS {{tier}} (CANON — DO NOT REWRITE, DO NOT INCLUDE IN YOUR NEW SUMMARY) ===",
@@ -518,20 +522,20 @@ export function buildSummaryAnalysisPrompt({
       ),
     );
     if (typeof previousOrder !== "undefined" && previousOrder !== null) {
-      lines.push(`${getSummaryTierLabel(targetTier)} ${previousOrder}`);
+      previous.push(`${getSummaryTierLabel(targetTier)} ${previousOrder}`);
     }
-    lines.push(previousSummary.trim());
-    lines.push(
+    previous.push(previousSummary.trim());
+    previous.push(
       tr(
         "STMemoryBooks_Consolidation_PreviousSummaryEnd",
         "=== END PREVIOUS {{tier}} ===",
         { tier: targetLabel },
       ),
     );
-    lines.push("");
+    previous.push("");
   }
 
-  lines.push(
+  sourceEntries.push(
     tr(
       "STMemoryBooks_Consolidation_SourceEntriesStart",
       "=== {{tier}} ===",
@@ -543,34 +547,41 @@ export function buildSummaryAnalysisPrompt({
     const title = (b.title || "").toString().trim();
     const content = (b.content || "").toString().trim();
 
-    lines.push(`=== ${childTierLabel} ${memNo} ===`);
-    lines.push(
+    sourceEntries.push(`=== ${childTierLabel} ${memNo} ===`);
+    sourceEntries.push(
       `${translate("Title", "STMemoryBooks_Consolidation_TitleLabel")}: ${title}`,
     );
-    lines.push(
+    sourceEntries.push(
       b.gapMarker
         ? `${translate("Note", "STMemoryBooks_Consolidation_NoteLabel")}: ${content}`
         : `${translate("Contents", "STMemoryBooks_Consolidation_ContentsLabel")}: ${content}`,
     );
-    lines.push(
+    sourceEntries.push(
       tr(
         "STMemoryBooks_Consolidation_SourceEntryEnd",
         "=== end {{tier}} {{number}} ===",
         { tier: childTierLabel, number: memNo },
       ),
     );
-    lines.push("");
+    sourceEntries.push("");
   });
-  lines.push(
+  sourceEntries.push(
     tr(
       "STMemoryBooks_Consolidation_SourceEntriesEnd",
       "=== END {{tier}} ===",
       { tier: childPluralLabel },
     ),
   );
-  lines.push("");
+  sourceEntries.push("");
 
-  return `${header}\n\n${lines.join("\n")}`;
+  const blocks = {
+    instructions: [header, ""],
+    acceptedSummaries,
+    previousSummary: previous,
+    sourceEntries,
+  };
+  return resolvePromptBlockOrder("consolidation", blockOrder)
+    .flatMap(block => blocks[block]).join("\n");
 }
 
 export function buildArcAnalysisPrompt({
@@ -710,6 +721,10 @@ export async function runSummaryAnalysisSequential(
     targetTier = 1,
     lockedSummaries = [],
   } = options;
+  const blockOrder = resolvePromptBlockOrder(
+    "consolidation",
+    extension_settings?.STMemoryBooks?.moduleSettings?.promptBlockOrders?.consolidation,
+  );
   const extra = options?.extra ?? {};
   let effectivePresetKey = String(presetKey || "").trim();
   if (!effectivePresetKey) {
@@ -834,6 +849,7 @@ export async function runSummaryAnalysisSequential(
       previousOrder: previousOrderValue,
       promptText: promptText,
       targetTier,
+      blockOrder,
     });
     let tokenEst = await estimateTokens(prompt, { estimatedOutput: 500 });
     const countRealBriefs = (briefs) => briefs.filter((b) => !b.gapMarker).length;
@@ -861,6 +877,7 @@ export async function runSummaryAnalysisSequential(
         previousOrder: previousOrderValue,
         promptText: promptText,
         targetTier,
+        blockOrder,
       });      
     tokenEst = await estimateTokens(prompt, { estimatedOutput: 500 });
     }
