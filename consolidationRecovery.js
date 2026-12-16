@@ -1,12 +1,12 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { eventSource, event_types, getRequestHeaders, saveSettings } from '../../../../script.js';
+import { eventSource, event_types, getRequestHeaders, saveSettings, saveSettingsDebounced } from '../../../../script.js';
 import { extension_settings } from '../../../extensions.js';
 import { loadWorldInfo } from '../../../world-info.js';
 import { translate } from '../../../i18n.js';
 import { commitSummaryEntries, prepareSummaryCandidateKeywords, prepareSummaryCandidateTitle } from './arcanalysis.js';
-import { consolidationSourceContentHash, consolidationSourceHash, reconcileConsolidationCheckpoint } from './consolidationReceiptPolicy.js';
+import { consolidationSourceContentHash, consolidationSourceHash, pruneFinishedCheckpoints, reconcileConsolidationCheckpoint } from './consolidationReceiptPolicy.js';
 import { getCurrentStmbChatRef, getStmbChatKey, withStmbWriteLane } from './stmbJobs.js';
 
 const KEY = 'consolidationCheckpoints';
@@ -107,6 +107,13 @@ export async function commitSummaryEntriesRecoverable(options, onCheckpoint = nu
         lorebookData.entries = refreshed.entries;
     }
     return { results };
+}
+
+/** Drops old finished checkpoints; they hold a full summary each and were never removed. */
+export function pruneFinishedConsolidationCheckpoints() {
+    const removed = pruneFinishedCheckpoints(records());
+    if (removed) saveSettingsDebounced();
+    return removed;
 }
 
 export function getUnfinishedConsolidationCheckpoints() {

@@ -82,3 +82,25 @@ test('an unconfirmed readback stops replay after one write', async () => {
     }), /review/i);
     assert.equal(writes, 1);
 });
+
+test('pruneFinishedCheckpoints removes only old finished checkpoints', async () => {
+    const { pruneFinishedCheckpoints, FINISHED_CHECKPOINT_KEEP_MS: week } = await import('./consolidationReceiptPolicy.js');
+    const now = 100 * week;
+    const old = now - week - 1;
+    const recent = now - week + 1;
+    const list = [
+        { id: 'old-done', status: 'completed', postEffectsDone: true, createdAt: old },
+        { id: 'old-dismissed', status: 'dismissed', createdAt: old },
+        { id: 'old-effects-pending', status: 'completed', postEffectsDone: false, createdAt: old },
+        { id: 'old-review', status: 'needsReview', createdAt: old },
+        { id: 'old-pending', status: 'pending', createdAt: old },
+        { id: 'recent-done', status: 'completed', postEffectsDone: true, createdAt: recent },
+        { id: 'no-date-done', status: 'completed', postEffectsDone: true },
+    ];
+    const same = list;
+    assert.equal(pruneFinishedCheckpoints(list, now), 2);
+    assert.equal(list, same);
+    assert.deepEqual(list.map(item => item.id),
+        ['old-effects-pending', 'old-review', 'old-pending', 'recent-done', 'no-date-done']);
+    assert.equal(pruneFinishedCheckpoints(list, now), 0);
+});

@@ -201,6 +201,7 @@ import {
   getConsolidationCheckpoint,
   getUnfinishedConsolidationCheckpoints,
   markConsolidationPostEffectsDone,
+  pruneFinishedConsolidationCheckpoints,
   resumeConsolidationCheckpointById,
 } from "./consolidationRecovery.js";
 import * as ArcPrompts from "./arcAnalysisPromptManager.js";
@@ -14568,6 +14569,7 @@ async function init() {
 
   // Initialize settings with validation
   const settings = initializeSettings();
+  pruneFinishedConsolidationCheckpoints();
   if (getUnfinishedConsolidationCheckpoints().length > 0) {
     setTimeout(() => { void showConsolidationRecoveryPopup(); }, 1000);
   }
