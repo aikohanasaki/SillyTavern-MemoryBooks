@@ -610,8 +610,13 @@ test('treats a book as child-owned only without parent-stamped entries', () => {
 });
 
 test('does not fork a book an existing child chat already owns', async () => {
+    let parentReads = 0;
     const harness = createHarness({
         parentMetadata: { world_info: 'Parent Book' },
+        loadChatMetadata: async () => {
+            parentReads++;
+            return { world_info: 'Parent Book' };
+        },
         worlds: {
             'Parent Book': { entries: { 1: { uid: 1, STMB_chatId: 'Parent', content: 'Parent past' } } },
             'Own Book': { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch', content: 'Own past' } } },
@@ -630,9 +635,165 @@ test('does not fork a book an existing child chat already owns', async () => {
     assert.equal(harness.childReadyCount, 0);
     assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), false);
 
-    // Re-opening the chat must not try again.
+    const notificationCount = harness.notifications.length;
     await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(parentReads, 2);
     assert.equal(harness.books.has('Own Book Branch 1'), false);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.notifications.length, notificationCount);
+});
+
+test('copies the original child book once when its parent later binds it', async () => {
+    const original = { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch', content: 'Child past' } } };
+    let parentBook = 'Parent Book';
+    let parentReads = 0;
+    const harness = createHarness({
+        parentMetadata: { world_info: parentBook },
+        worlds: { 'Own Book': original },
+        loadChatMetadata: async () => {
+            parentReads++;
+            return { world_info: parentBook };
+        },
+    });
+    harness.switchChat('Old Branch', { world_info: 'Own Book', main_chat: 'Parent' });
+    const childMetadata = harness.state.metadata;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(childMetadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].parentBindingChecked, true);
+
+    parentBook = 'Own Book';
+    harness.switchChat('Parent', { world_info: parentBook });
+    await harness.controller.handleChatChanged('Parent');
+    harness.switchChat('Old Branch', childMetadata);
+    await Promise.all([
+        harness.controller.handleChatChanged('Old Branch'),
+        harness.controller.handleChatChanged('Old Branch'),
+    ]);
+
+    assert.equal(childMetadata.world_info, 'Own Book Branch 1');
+    assert.deepEqual(harness.books.get('Own Book'), original);
+    assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
+    assert.equal(harness.metadataSaveCount, 2);
+    assert.equal(harness.childReadyCount, 1);
+
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(parentReads, 2);
+    assert.equal(harness.books.size, 2);
+    assert.equal(harness.metadataSaveCount, 2);
+});
+
+test('leaves the current manual book bound after a temporary parent read failure', async () => {
+    const original = { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch' } } };
+    let parentBook = 'Parent Book';
+    let failRead = false;
+    let manualResolutions = 0;
+    const harness = createHarness({
+        manualMode: true,
+        parentMetadata: { STMemoryBooks: { manualLorebook: parentBook } },
+        worlds: { 'Own Book': original, 'New Manual Book': { entries: {} } },
+        getEffectiveLorebookName: state => {
+            manualResolutions++;
+            return state.metadata.STMemoryBooks.manualLorebook;
+        },
+        loadChatMetadata: async () => {
+            if (failRead) throw new Error('Parent chat temporarily unavailable');
+            return { STMemoryBooks: { manualLorebook: parentBook } };
+        },
+    });
+    const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+    harness.switchChat('Old Branch', metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+    const marker = structuredClone(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY]);
+
+    metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+    parentBook = 'New Manual Book';
+    failRead = true;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book');
+    assert.deepEqual(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY], marker);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.books.size, 2);
+
+    failRead = false;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book Branch 1');
+    assert.equal(harness.metadataSaveCount, 2);
+    assert.equal(manualResolutions, 1);
+});
+
+test('keeps a new manual selection made while checking the parent', async () => {
+    const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+    let changeSelection = false;
+    const harness = createHarness({
+        manualMode: true,
+        parentMetadata: { STMemoryBooks: { manualLorebook: 'Parent Book' } },
+        worlds: { 'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } }, 'New Manual Book': { entries: {} } },
+        loadChatMetadata: async () => {
+            if (!changeSelection) return { STMemoryBooks: { manualLorebook: 'Parent Book' } };
+            metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+            return { STMemoryBooks: { manualLorebook: 'Own Book' } };
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+
+    changeSelection = true;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book');
+    assert.equal(harness.books.size, 2);
+    assert.equal(harness.metadataSaveCount, 1);
+});
+
+test('does not clear a new manual selection if copying the previously selected book fails', async () => {
+    const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+    let parentBook = 'Parent Book';
+    let failCopyLoad = false;
+    const harness = createHarness({
+        manualMode: true,
+        parentMetadata: { STMemoryBooks: { manualLorebook: parentBook } },
+        worlds: { 'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } }, 'New Manual Book': { entries: {} } },
+        loadChatMetadata: async () => ({ STMemoryBooks: { manualLorebook: parentBook } }),
+        loadWorldInfo: async (name, _state, books) => {
+            if (!failCopyLoad) return books.get(name);
+            metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+            throw new Error('The previous Memory Book became unavailable');
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+
+    parentBook = 'Own Book';
+    failCopyLoad = true;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book');
+    assert.equal(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, 'skipped');
+    assert.equal(harness.books.size, 2);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.childReadyCount, 0);
+});
+
+test('stops a recheck when another chat becomes active', async () => {
+    const metadata = { world_info: 'Own Book', main_chat: 'Parent' };
+    const otherMetadata = { world_info: 'Other Book' };
+    let switchDuringCheck = false;
+    const harness = createHarness({
+        parentMetadata: { world_info: 'Parent Book' },
+        worlds: { 'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } } },
+        loadChatMetadata: async () => {
+            if (!switchDuringCheck) return { world_info: 'Parent Book' };
+            harness.switchChat('Another Chat', otherMetadata);
+            return { world_info: 'Own Book' };
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+
+    switchDuringCheck = true;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(harness.state.metadata, otherMetadata);
+    assert.equal(metadata.world_info, 'Own Book');
+    assert.equal(harness.books.size, 1);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.childReadyCount, 0);
 });
 
 test('still copies an inherited book when an existing child chat is first opened', async () => {

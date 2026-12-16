@@ -315,6 +315,7 @@ export function clearActiveBranchLorebookBindings(chatMetadata, bindings) {
 export function createBranchLorebookController(dependencies) {
     const deps = dependencies || {};
     let previousSnapshot = null;
+    const checkingOwnership = new WeakSet();
 
     function translate(fallback, key) {
         return typeof deps.translate === 'function' ? deps.translate(fallback, key) : fallback;
@@ -419,21 +420,56 @@ export function createBranchLorebookController(dependencies) {
         return true;
     }
 
-    async function hasBooksSeparateFromParent(sourceNames, parentChatId) {
-        if (!parentChatId) return false;
+    async function loadParentLorebookNames(parentChatId) {
+        if (!parentChatId) return null;
         try {
             const parentMetadata = await deps.loadChatMetadata?.(parentChatId);
-            if (!parentMetadata || typeof parentMetadata !== 'object' || Array.isArray(parentMetadata)) return false;
-            const parentBooks = getBoundLorebookNames(parentMetadata);
-            return sourceNames.every(name => !parentBooks.has(normalizeName(name)));
+            if (!parentMetadata || typeof parentMetadata !== 'object' || Array.isArray(parentMetadata)) return null;
+            return getBoundLorebookNames(parentMetadata);
         } catch (error) {
             deps.logger?.warn?.('STMemoryBooks: Could not check the parent chat’s Memory Book bindings:', error);
-            return false;
+            return null;
         }
     }
 
-    async function processBranch(previous, current) {
-        const parentChatId = String(
+    function hasCheckedOwnership(current) {
+        const marker = current.branchMarker;
+        return marker?.status === 'skipped'
+            && String(marker.branchChatId || '') === current.chatId
+            && marker.reason === 'already-owned'
+            && marker.parentBindingChecked === true;
+    }
+
+    async function recheckOwnedBranch(previous, current) {
+        const metadata = deps.getChatMetadata?.();
+        const bindings = resolveActiveLorebookBindings(current);
+        if (!metadata || typeof metadata !== 'object' || !bindings || !isActiveChat(current)
+            || checkingOwnership.has(metadata)) return;
+
+        const originalBindings = JSON.stringify(bindings);
+        const stillSameSelection = () => {
+            if (!isActiveChat(current) || deps.getChatMetadata?.() !== metadata) return false;
+            const latest = capture();
+            return latest.mainChat === current.mainChat
+                && isChildChatForAutoRollback(latest)
+                && hasCheckedOwnership(latest)
+                && JSON.stringify(resolveActiveLorebookBindings(latest)) === originalBindings;
+        };
+        checkingOwnership.add(metadata);
+        try {
+            const parentBooks = await loadParentLorebookNames(current.mainChat);
+            // A temporary read failure does not justify copying a previously checked book.
+            if (!parentBooks || !bindings.sourceNames.some(name => parentBooks.has(normalizeName(name)))
+                || !stillSameSelection()) return;
+
+            await processBranch(previous, current, { bindings, stillSameSelection });
+        } finally {
+            checkingOwnership.delete(metadata);
+        }
+    }
+
+    async function processBranch(previous, current, confirmedShared = null) {
+        const parentChatId = confirmedShared ? current.mainChat : String(
             (current.branchMarker?.branchChatId === current.chatId
                 ? current.branchMarker.parentChatId
                 : current.mainChat === previous.chatId ? previous.chatId : current.mainChat) ||
@@ -451,12 +487,12 @@ export function createBranchLorebookController(dependencies) {
             // Resolve the primary book through STMB's established manual/chat-bound
             // selection path. Recapture afterward because manual selection may update
             // the child chat's metadata before returning.
-            const resolvedPrimary = typeof deps.getEffectiveLorebookName === 'function'
+            const resolvedPrimary = !confirmedShared && typeof deps.getEffectiveLorebookName === 'function'
                 ? await deps.getEffectiveLorebookName()
                 : undefined;
             assertActiveChat(current);
-            const bindingSnapshot = capture(current.chatId);
-            const bindings = resolveActiveLorebookBindings(bindingSnapshot, resolvedPrimary)
+            const bindings = confirmedShared?.bindings
+                || resolveActiveLorebookBindings(capture(current.chatId), resolvedPrimary)
                 || (current.branchMarker?.status === 'failed'
                     ? cloneValue(current.branchMarker.retryBindings || null)
                     : null);
@@ -498,12 +534,15 @@ export function createBranchLorebookController(dependencies) {
                 // copying existed) may already be bound to its own books. Copying those
                 // would fork the child's own history, so record it as handled only
                 // after checking that the parent is bound to none of those books.
-                const hasChildEntries = bindings.sourceNames.length > 0 && bindings.sourceNames.every(name =>
-                    isLorebookOwnedByChat(sourceDataByName.get(name), current.chatId, parentChatId));
-                const separateBooks = hasChildEntries
-                    && await hasBooksSeparateFromParent(bindings.sourceNames, current.mainChat || parentChatId);
+                const hasChildEntries = !confirmedShared && bindings.sourceNames.length > 0
+                    && bindings.sourceNames.every(name =>
+                        isLorebookOwnedByChat(sourceDataByName.get(name), current.chatId, parentChatId));
+                const parentBooks = hasChildEntries
+                    ? await loadParentLorebookNames(current.mainChat || parentChatId)
+                    : null;
                 assertActiveChat(current);
-                if (separateBooks) {
+                if (confirmedShared && !confirmedShared.stillSameSelection()) return;
+                if (parentBooks && bindings.sourceNames.every(name => !parentBooks.has(normalizeName(name)))) {
                     const chatMetadata = deps.getChatMetadata?.() || {};
                     // Bindings may come from a failed attempt's retryBindings, which were
                     // cleared from the chat; rebind each book to itself before skipping.
@@ -535,6 +574,7 @@ export function createBranchLorebookController(dependencies) {
                 const copyNameBySource = new Map(mappings.map(item => [item.sourceName, item.copyName]));
 
                 for (const mapping of mappings) {
+                    if (confirmedShared && !confirmedShared.stillSameSelection()) return;
                     const copy = cloneLorebookForBranch(sourceDataByName.get(mapping.sourceName), {
                         parentChatId,
                         branchChatId: current.chatId,
@@ -555,6 +595,7 @@ export function createBranchLorebookController(dependencies) {
                 }
 
                 assertActiveChat(current);
+                if (confirmedShared && !confirmedShared.stillSameSelection()) return;
                 const chatMetadata = deps.getChatMetadata?.() || {};
                 applyBranchLorebookBindings(chatMetadata, bindings, copyNameBySource);
                 setMarker(chatMetadata, {
@@ -591,6 +632,7 @@ export function createBranchLorebookController(dependencies) {
                     notify('warning', error.message);
                     return;
                 }
+                if (confirmedShared && !confirmedShared.stillSameSelection()) return;
                 deps.logger?.error?.('STMemoryBooks: Failed to copy branch Memory Books:', error);
                 const failureSaved = await saveFailureState(previous, current, bindings, error, mappings);
                 if (!failureSaved) notify('warning', createActiveChatChangedError().message);
@@ -632,9 +674,10 @@ export function createBranchLorebookController(dependencies) {
                 && !!current.chatId && !!current.mainChat && current.chatId !== current.mainChat;
             const autoRollbackChild = isChildChatForAutoRollback(current);
             const alreadyCopied = hasVerifiedCopies(current);
+            const checkedOwnership = hasCheckedOwnership(current);
             const alreadySkipped = current.branchMarker?.status === 'skipped'
                 && String(current.branchMarker.branchChatId || '') === current.chatId
-                && (current.branchMarker.reason !== 'already-owned' || current.branchMarker.parentBindingChecked === true);
+                && (current.branchMarker.reason !== 'already-owned' || checkedOwnership);
             if (autoRollbackRequested && !current.copyEnabled) {
                 notify('warning', translate(
                     'Auto-rollback for this branch or checkpoint was skipped because Memory Book copying is disabled.',
@@ -642,13 +685,15 @@ export function createBranchLorebookController(dependencies) {
                 ));
                 return false;
             }
-            if (autoRollbackChild && !alreadyCopied && !alreadySkipped) {
+            if (autoRollbackChild && checkedOwnership) {
+                await recheckOwnedBranch(previous || current, current);
+            } else if (autoRollbackChild && !alreadyCopied && !alreadySkipped) {
                 await processBranch(previous || current, current);
             } else if (!alreadySkipped && shouldCopyForChatChange(previous, current)) {
                 await processBranch(previous, current);
             }
             const refreshed = capture();
-            if (autoRollbackChild && refreshed.branchMarker?.status === 'completed') {
+            if (autoRollbackChild && refreshed.chatId === current.chatId && hasVerifiedCopies(refreshed)) {
                 await deps.afterChildReady?.({ chatId: current.chatId, boundary: deps.getMessageCount?.() ?? 0 });
             }
             previousSnapshot = capture();
