@@ -25,7 +25,7 @@ class CloneOnReadCache extends Map {
 function harness() {
     const state = {
         chat: 'child', commands: [], saves: [], stopAfter: null, switchOnSave: false,
-        warnings: [], errors: [], reads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
+        warnings: [], errors: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
         metadata: { main_chat: 'parent', world_info: 'Stale Chat Book' },
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
@@ -115,6 +115,7 @@ function harness() {
                 state.reads.push(name);
                 await state.beforeBookRead?.(name);
             }
+            state.storedReads.push(name);
             const response = await state.beforeStoredRead?.(name, request.signal);
             if (response) return response;
             return { ok: true, json: async () => structuredClone(state.storedOverrides[name] ?? getDisk(name)) };
