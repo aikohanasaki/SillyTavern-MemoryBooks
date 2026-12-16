@@ -9,6 +9,9 @@ const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
 const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const implementation = [
     extract('function getCurrentChatLorebookNames(', '\nasync function findLinkedManualGroupEntries('),
+    extract('async function loadMemoryRollbackLorebooks(', '\nfunction describeRollbackMemory(')
+        .replace('async function loadMemoryRollbackLorebooks(', 'async function readBooksForTest('),
+    'async function loadMemoryRollbackLorebooks(...args) { return runInitialBookLoad(readBooksForTest, ...args); }',
     extract('async function readStoredChildRollbackBook(', '\nasync function revalidateMemoryRollbackLorebooks('),
     extract('function getVerifiedChildRollbackNames(', '\nfunction queueMemoryAutoRollback('),
 ].join('\n');
@@ -18,19 +21,21 @@ const isolationWarning = 'STMemoryBooks_AutoRollbackBranchIsolation';
 function harness() {
     const state = {
         chat: 'child', commands: [], saves: [], stopAfter: null, switchOnSave: false,
-        warnings: [], errors: [], reads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
+        warnings: [], errors: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
         metadata: { main_chat: 'parent', world_info: 'Stale Chat Book' },
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
+        cache: new Map(),
         storedOverrides: {},
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
         markers: { highestMemoryProcessed: 44 }, metadataSaves: [],
         disk: { entries: { 1: { uid: 1, start: 10, end: 12 }, 2: { uid: 2, start: 33, end: 44 } } },
     };
     const memoryRollbackChains = new Map();
+    let loadingInitialBooks = false;
     const getDisk = name => name === 'book' ? state.disk : state.extraBooks[name];
     const context = vm.createContext({
-        structuredClone, console: { error() {}, warn() {} }, Number, Date, Map, Set,
+        structuredClone, deepClone: structuredClone, console: { error() {}, warn() {} }, Number, Date, Map, Set,
         ROLLBACK_SCOPE_AFFECTED: 'affected',
         initializeSettings: () => ({ moduleSettings: {
             autoRollbackEnabled: true, autoRollbackDeleteLastMemory: state.deleteMemories !== false, refreshEditor: false,
@@ -54,14 +59,14 @@ function harness() {
         getSceneMarkers: () => state.markers,
         waitForMemoryRollbackIdle: async () => { await state.beforeIdle?.(); return state.chat === 'child'; },
         getStmbChatKey: () => state.chat, getMemoryRollbackChatId: () => state.chat,
-        loadMemoryRollbackLorebooks: async (settings, names) => {
-            const requested = [...(names ?? context.getCurrentChatLorebookNames(settings))];
-            state.loadRequests.push(requested);
-            return requested.map(name => {
-                const data = getDisk(name);
-                return { name, data: structuredClone(data),
-                    originalData: structuredClone(data), originalFingerprint: JSON.stringify(data) };
-            });
+        runInitialBookLoad: async (loadBooks, settings, names, options) => {
+            state.loadRequests.push([...names]);
+            loadingInitialBooks = true;
+            try {
+                return await loadBooks(settings, names, options);
+            } finally {
+                loadingInitialBooks = false;
+            }
         },
         // Model two selected disjoint ranges, including selection expansion.
         collectRollbackMemories: data => ({ selected: Object.values(data.entries).map(entry => ({ uid: String(entry.uid) })), ambiguous: [] }),
@@ -73,16 +78,27 @@ function harness() {
         applyLorebookRollback: data => { data.entries = {}; },
         getLorebookDataFingerprint: JSON.stringify, getChildRollbackUnhideRanges,
         withStmbWriteLane: async (_identity, task) => task(),
+        worldInfoCache: { get: name => structuredClone(state.cache.get(name) ?? getDisk(name)) },
         getRequestHeaders: () => ({}),
         fetch: async (url, request) => {
             assert.equal(url, '/api/worldinfo/get');
             assert.equal(request.cache, 'no-cache');
             const { name } = JSON.parse(request.body);
+            state.storedReads.push(name);
+            await state.beforeStoredRead?.(name);
             return { ok: true, json: async () => structuredClone(state.storedOverrides[name] ?? getDisk(name)) };
         },
         loadWorldInfo: async name => {
-            state.reads.push(name);
-            await state.beforeBookRead?.(name);
+            if (!loadingInitialBooks) {
+                state.reads.push(name);
+                await state.beforeBookRead?.(name);
+            }
+            if (state.coldCache) {
+                if (state.cache.has(name)) return structuredClone(state.cache.get(name));
+                const loaded = structuredClone(getDisk(name));
+                state.cache.set(name, loaded);
+                return loaded;
+            }
             return structuredClone(getDisk(name));
         },
         saveWorldInfo: async (name, data) => {
@@ -90,6 +106,7 @@ function harness() {
             if (state.failCleanup && !data[receiptKey]) throw new Error('cleanup failed');
             if (name === 'book') state.disk = structuredClone(data);
             else state.extraBooks[name] = structuredClone(data);
+            if (state.coldCache) state.cache.set(name, data);
             state.writtenBooks.push(name);
             state.saves.push(structuredClone(data));
             if (state.switchOnSave) state.chat = 'other';
@@ -181,7 +198,8 @@ test('manual child rollback loads and writes only verified active books', async 
     assert.deepEqual(state.loadRequests, [['book']]);
     assert.deepEqual(state.writtenBooks, ['book', 'book']);
     assert.deepEqual(state.extraBooks['Stale Chat Book'], stale);
-    assert.deepEqual(state.parentChecks, [{ parentChatId: 'parent', names: ['book'] }]);
+    assert.ok(state.parentChecks.length >= 3);
+    assert.ok(state.parentChecks.every(({ parentChatId, names }) => parentChatId === 'parent' && names.join() === 'book'));
 });
 
 for (const { bindings, locks, source, scenario } of [
@@ -197,6 +215,8 @@ for (const { bindings, locks, source, scenario } of [
         await state.run();
         assert.deepEqual(state.warnings, [isolationWarning]);
         assert.deepEqual(state.loadRequests, []);
+        assert.deepEqual(state.reads, []);
+        assert.deepEqual(state.storedReads, []);
         assert.deepEqual(state.writtenBooks, []);
     });
 }
@@ -331,4 +351,101 @@ test('does not unhide or advance progress when the server did not save the rollb
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.metadataSaves, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+for (const abort of [false, true]) {
+    const scenario = abort ? 'keeps the cache intact on refusal' : 'completes the rollback';
+    test(`a child rollback from a cold cache ${scenario}`, async () => {
+        const state = harness();
+        const original = structuredClone(state.disk);
+        state.coldCache = true;
+        if (abort) state.beforeBookRead = () => { state.selectedBook = 'Shared Book'; };
+        await state.run();
+        if (abort) {
+            assert.deepEqual(state.warnings, [isolationWarning]);
+            assert.deepEqual(state.writtenBooks, []);
+            assert.deepEqual(state.cache.get('book'), original);
+            assert.deepEqual(state.disk, original);
+        } else {
+            assert.deepEqual(state.writtenBooks, ['book', 'book']);
+            assert.deepEqual(state.commands, ['/unhide 10-12', '/unhide 33-36']);
+            assert.equal(state.cache.get('book')[receiptKey], undefined);
+            assert.deepEqual(state.errors, []);
+        }
+    });
+}
+
+test('refuses the first save when the parent binds the copy inside the write lane', async () => {
+    const state = harness();
+    const original = structuredClone(state.disk);
+    state.beforeBookRead = () => { state.parentNames = ['book']; };
+    await state.run();
+    assert.deepEqual(state.warnings, [isolationWarning]);
+    assert.deepEqual(state.writtenBooks, []);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.disk, original);
+});
+
+test('keeps a newer cached edit made during the in-lane parent check', async () => {
+    const state = harness();
+    state.coldCache = true;
+    state.beforeParentCheck = () => { if (state.parentChecks.length === 2) state.cache.get('book').newEdit = true; };
+    await state.run();
+    assert.deepEqual(state.writtenBooks, []);
+    assert.deepEqual(state.commands, []);
+    assert.equal(state.cache.get('book').newEdit, true);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+test('refuses recovery work when the parent binds the copy during the forward save', async () => {
+    const state = harness();
+    state.updateCheckpoint = true;
+    state.beforeStoredRead = () => { if (state.storedReads.length === 2) state.parentNames = ['book']; };
+    await state.run();
+    assert.deepEqual(state.warnings, [isolationWarning]);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.ok(state.disk[receiptKey]);
+});
+
+test('keeps the receipt when the parent binds the copy inside the cleanup lane', async () => {
+    const state = harness();
+    state.beforeBookRead = () => { if (state.reads.length === 2) state.parentNames = ['book']; };
+    await state.run();
+    assert.deepEqual(state.warnings, [isolationWarning]);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual(state.commands, ['/unhide 10-12', '/unhide 33-36']);
+    assert.ok(state.disk[receiptKey]);
+    assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+});
+
+test('refuses compensation when the parent binds the copy inside its write lane', async () => {
+    const state = harness();
+    state.groupBindings = { Alice: 'companion' };
+    state.verifiedNames = ['book', 'companion'];
+    state.extraBooks.companion = { entries: { 1: { uid: 1, start: 11, end: 12 } } };
+    state.beforeBookWrite = name => {
+        if (name === 'companion') throw new Error('companion write failed');
+    };
+    state.beforeBookRead = name => { if (name === 'book' && state.reads.length === 3) state.parentNames = ['book']; };
+    await state.run();
+    assert.deepEqual(state.warnings, [isolationWarning]);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.ok(state.disk[receiptKey]);
+});
+
+test('reports when the server silently rejects a compensation save', async () => {
+    const state = harness();
+    state.groupBindings = { Alice: 'companion' };
+    state.verifiedNames = ['book', 'companion'];
+    state.extraBooks.companion = { entries: { 1: { uid: 1, start: 11, end: 12 } } };
+    state.beforeBookWrite = (name, data) => {
+        if (name === 'companion') throw new Error('companion write failed');
+        if (!data[receiptKey]) state.storedOverrides.book = structuredClone(state.disk);
+    };
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['book', 'book']);
+    assert.ok(state.storedOverrides.book[receiptKey]);
+    assert.match(state.errors[0], /companion write failed.*STMemoryBooks_AutoRollback_CompensationFailed/);
 });
