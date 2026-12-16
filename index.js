@@ -139,6 +139,7 @@ import {
   GROUP_CHAT_CONSOLIDATION_PRESET_KEY,
   MEMORY_TIER_CACHE_REFRESH_EVENT,
   MEMORY_GENERATION,
+  PROGRESS_TIMEOUT_MS,
   SCENE_MANAGEMENT,
   UI_SETTINGS,
 } from "./constants.js";
@@ -12806,14 +12807,14 @@ function getLorebookDataFingerprint(data) {
   return fingerprintRollbackEntry(data);
 }
 
-async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { skipUnavailable = false, detach = false } = {}) {
+async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { skipUnavailable = false, fromStorage = false } = {}) {
   const names = Array.from(namesOverride || getCurrentChatLorebookNames(settings))
     .sort((left, right) => left.localeCompare(right));
   const states = [];
   for (const name of names) {
     let data;
     try {
-      data = await loadWorldInfo(name);
+      data = await (fromStorage ? readStoredChildRollbackBook(name) : loadWorldInfo(name));
       if (!data || typeof data !== "object") {
         throw new Error(tr(
           "STMemoryBooks_AutoRollback_LoadFailed",
@@ -12826,11 +12827,13 @@ async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { ski
       console.warn("STMemoryBooks: Skipping unavailable Memory Book during rollback unhide recovery:", name, error);
       continue;
     }
+    const originalFingerprint = getLorebookDataFingerprint(data);
+    if (fromStorage) assertChildRollbackCache(name, originalFingerprint);
     states.push({
       name,
-      data: detach ? deepClone(data) : data,
+      data: fromStorage ? deepClone(data) : data,
       originalData: deepClone(data),
-      originalFingerprint: getLorebookDataFingerprint(data),
+      originalFingerprint,
     });
   }
   return states;
@@ -12916,88 +12919,193 @@ async function confirmConsolidationRollback(parentItems) {
   return await popup.show() === POPUP_RESULT.AFFIRMATIVE;
 }
 
-async function readStoredChildRollbackBook(name) {
-  const response = await fetch("/api/worldinfo/get", {
-    method: "POST", headers: getRequestHeaders(), cache: "no-cache",
-    body: JSON.stringify({ name }),
-  });
-  const data = response.ok ? await response.json() : null;
-  if (!data || typeof data !== "object" || Array.isArray(data)) {
-    throw new Error(tr(
-      "STMemoryBooks_AutoRollback_LoadFailed",
-      "Memory rollback could not safely load Memory Book {{name}}. Repair or remove the unavailable book, then try again.",
-      { name },
-    ));
-  }
-  return data;
-}
-
-async function saveMemoryRollbackLorebooks(changedStates, childRollback = null) {
-  const assertChildIsolation = childRollback?.assertIsolation;
-  const saved = [];
-  const conflict = name => new Error(tr(
+function rollbackBookConflict(name) {
+  return new Error(tr(
     "STMemoryBooks_AutoRollback_Conflict",
     "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
     { name },
   ));
-  const checkChildWrite = async (name, fingerprint) => {
-    assertChildIsolation();
-    const stored = await readStoredChildRollbackBook(name);
-    const cached = await loadWorldInfo(name);
-    await childRollback.assertParentIsolation();
-    const latestCached = worldInfoCache.get(name) ?? cached;
-    if (getLorebookDataFingerprint(stored) !== fingerprint
-      || getLorebookDataFingerprint(latestCached) !== fingerprint) throw conflict(name);
-  };
-  const verifyChildWrite = async (name, fingerprint) => {
-    assertChildIsolation();
-    const stored = await readStoredChildRollbackBook(name);
-    assertChildIsolation();
-    if (getLorebookDataFingerprint(stored) !== fingerprint) throw conflict(name);
-  };
+}
+
+async function readStoredChildRollbackBook(name) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("Memory Book request timed out."));
+      controller.abort();
+    }, PROGRESS_TIMEOUT_MS);
+  });
   try {
-    for (const state of changedStates.slice().sort((left, right) => left.name.localeCompare(right.name))) {
-      let writtenFingerprint;
+    const request = fetch("/api/worldinfo/get", {
+      method: "POST", headers: getRequestHeaders(), cache: "no-cache",
+      body: JSON.stringify({ name }), signal: controller.signal,
+    }).then(response => response.ok ? response.json() : null);
+    const data = await Promise.race([deadline, request]);
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error(tr(
+        "STMemoryBooks_AutoRollback_LoadFailed",
+        "Memory rollback could not safely load Memory Book {{name}}. Repair or remove the unavailable book, then try again.",
+        { name },
+      ));
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function assertChildRollbackCache(name, ...fingerprints) {
+  const cached = worldInfoCache.get(name);
+  if (cached && !fingerprints.includes(getLorebookDataFingerprint(cached))) throw rollbackBookConflict(name);
+}
+
+async function verifyStoredChildRollbackBook(name, fingerprint) {
+  const stored = await readStoredChildRollbackBook(name);
+  if (getLorebookDataFingerprint(stored) !== fingerprint) throw rollbackBookConflict(name);
+}
+
+function rollbackRecoveryFailure(error, failures) {
+  return new Error(`${error?.message || error} ${tr(
+    "STMemoryBooks_AutoRollback_CompensationFailed",
+    "Rollback recovery also failed for: {{books}}. Restore these Memory Books from backup before continuing.",
+    { books: failures.join(", ") },
+  )}`);
+}
+
+async function saveChildRollbackLorebooks(states, childRollback) {
+  const attempted = [];
+  const prepareWrite = async (name, fingerprint, ...knownCache) => {
+    childRollback.assertIsolation();
+    await verifyStoredChildRollbackBook(name, fingerprint);
+    await childRollback.assertParentIsolation();
+    // The parent lookup can overlap an edit to the book in another tab.
+    await verifyStoredChildRollbackBook(name, fingerprint);
+    childRollback.assertIsolation();
+    assertChildRollbackCache(name, fingerprint, ...knownCache);
+  };
+  const write = async attempt => {
+    // Keep the native saver: it cancels pending debounced saves and notifies
+    // other consumers. It can publish to cache before storage confirms.
+    await saveWorldInfo(attempt.name, attempt.output, true);
+    await verifyStoredChildRollbackBook(attempt.name, attempt.writtenFingerprint);
+    attempt.confirmed = true;
+    childRollback.assertIsolation();
+  };
+  const repairOwnCache = (attempt, stored) => {
+    // SillyTavern's StructuredCloneMap clones on get. Check the assignment
+    // itself as well as its fingerprint to preserve other local edits.
+    const cached = Map.prototype.get.call(worldInfoCache, attempt.name);
+    if (cached !== attempt.output || getLorebookDataFingerprint(cached) !== attempt.writtenFingerprint) return;
+    if (!stored) {
+      worldInfoCache.delete(attempt.name);
+      return;
+    }
+    const restored = structuredClone(stored);
+    worldInfoCache.set(attempt.name, restored);
+    void Promise.resolve(eventSource.emit(event_types.WORLDINFO_UPDATED, attempt.name, restored))
+      .catch(error => console.warn("STMemoryBooks: Could not notify listeners of restored Memory Book cache:", error));
+  };
+  const reconcile = async attempt => {
+    await withStmbWriteLane({ type: "lorebook", name: attempt.name }, async () => {
+      childRollback.assertIsolation();
+      const stored = await readStoredChildRollbackBook(attempt.name);
+      childRollback.assertIsolation();
+      const fingerprint = getLorebookDataFingerprint(stored);
+      if (fingerprint === attempt.writtenFingerprint) attempt.confirmed = true;
+      else if (fingerprint === attempt.originalFingerprint) repairOwnCache(attempt, stored);
+      else throw rollbackBookConflict(attempt.name);
+    });
+  };
+
+  try {
+    for (const state of states) {
       await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
-        if (assertChildIsolation) {
-          await checkChildWrite(state.name, state.originalFingerprint);
-        } else {
-          const fresh = await loadWorldInfo(state.name);
-          if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw conflict(state.name);
-        }
-        assertChildIsolation?.();
-        const output = assertChildIsolation ? structuredClone(state.data) : state.data;
-        if (assertChildIsolation) writtenFingerprint = getLorebookDataFingerprint(output);
-        await saveWorldInfo(state.name, output, true);
-        if (assertChildIsolation) await verifyChildWrite(state.name, writtenFingerprint);
+        const output = structuredClone(state.data);
+        const writtenFingerprint = getLorebookDataFingerprint(output);
+        await prepareWrite(state.name, state.originalFingerprint);
+        const attempt = { ...state, output, writtenFingerprint, confirmed: false };
+        attempted.push(attempt);
+        await write(attempt);
       });
-      saved.push({ state, writtenFingerprint });
     }
   } catch (error) {
-    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw error;
+    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+      for (const attempt of attempted.filter(item => !item.confirmed)) repairOwnCache(attempt);
+      throw error;
+    }
+    // Reconcile ambiguous acknowledgements before restoring any linked book.
+    for (const attempt of attempted.filter(item => !item.confirmed)) {
+      try {
+        await reconcile(attempt);
+      } catch (recoveryError) {
+        repairOwnCache(attempt);
+        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw recoveryError;
+        throw rollbackRecoveryFailure(error, [`${attempt.name}: ${recoveryError?.message || recoveryError}`]);
+      }
+    }
+
+    for (const attempt of attempted.filter(item => item.confirmed).reverse()) {
+      const restore = {
+        name: attempt.name, output: structuredClone(attempt.originalData),
+        originalFingerprint: attempt.writtenFingerprint, writtenFingerprint: attempt.originalFingerprint,
+        confirmed: false,
+      };
+      let started = false;
+      try {
+        await withStmbWriteLane({ type: "lorebook", name: restore.name }, async () => {
+          await prepareWrite(restore.name, restore.originalFingerprint, restore.writtenFingerprint);
+          started = true;
+          await write(restore);
+        });
+      } catch (recoveryError) {
+        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+          if (started && !restore.confirmed) repairOwnCache(restore);
+          throw recoveryError;
+        }
+        if (started && !restore.confirmed) {
+          try {
+            await reconcile(restore);
+          } catch (readError) {
+            repairOwnCache(restore);
+            if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw readError;
+            throw rollbackRecoveryFailure(error, [`${restore.name}: ${readError?.message || readError}`]);
+          }
+          if (restore.confirmed) continue;
+        }
+        throw rollbackRecoveryFailure(error, [`${restore.name}: ${recoveryError?.message || recoveryError}`]);
+      }
+    }
+    throw error;
+  }
+}
+
+async function saveMemoryRollbackLorebooks(changedStates, childRollback = null) {
+  const states = changedStates.slice().sort((left, right) => left.name.localeCompare(right.name));
+  if (childRollback) return saveChildRollbackLorebooks(states, childRollback);
+
+  const saved = [];
+  try {
+    for (const state of states) {
+      await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
+        const fresh = await loadWorldInfo(state.name);
+        if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw rollbackBookConflict(state.name);
+        await saveWorldInfo(state.name, state.data, true);
+      });
+      saved.push(state);
+    }
+  } catch (error) {
     const compensationFailures = [];
-    for (const { state, writtenFingerprint } of saved.reverse()) {
+    for (const state of saved.reverse()) {
       try {
         await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
-          if (assertChildIsolation) {
-            await checkChildWrite(state.name, writtenFingerprint);
-            assertChildIsolation();
-          }
           await saveWorldInfo(state.name, state.originalData, true);
-          if (assertChildIsolation) await verifyChildWrite(state.name, state.originalFingerprint);
         });
       } catch (compensationError) {
-        if (compensationError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw compensationError;
         compensationFailures.push(`${state.name}: ${compensationError?.message || compensationError}`);
       }
     }
-    if (compensationFailures.length > 0) {
-      throw new Error(`${error?.message || error} ${tr(
-        "STMemoryBooks_AutoRollback_CompensationFailed",
-        "Rollback recovery also failed for: {{books}}. Restore these Memory Books from backup before continuing.",
-        { books: compensationFailures.join(", ") },
-      )}`);
-    }
+    if (compensationFailures.length > 0) throw rollbackRecoveryFailure(error, compensationFailures);
     throw error;
   }
 }
@@ -13186,8 +13294,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   if (!idle) return;
   if (childGuard) await childGuard.assertParentIsolation();
 
-  // A cold load can return the same object SillyTavern just put in its cache.
-  const states = await loadMemoryRollbackLorebooks(settings, copyNames, { detach: isChildChatRollback });
+  const states = await loadMemoryRollbackLorebooks(settings, copyNames, { fromStorage: isChildChatRollback });
   assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   const affectedPreview = states.flatMap(state => {
@@ -13262,7 +13369,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
       || getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
 
-  await revalidateMemoryRollbackLorebooks(states);
+  if (!childGuard) await revalidateMemoryRollbackLorebooks(states);
   assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
@@ -13336,7 +13443,16 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     for (const state of changedStates) state.data[pendingDeletedUnhideKey] = record;
   }
   await saveMemoryRollbackLorebooks(changedStates, childGuard);
-  if (childGuard) await childGuard.assertParentIsolation();
+  if (childGuard) {
+    for (const state of states) {
+      await verifyStoredChildRollbackBook(state.name, getLorebookDataFingerprint(state.data));
+      assertChildIsolation();
+    }
+    await childGuard.assertParentIsolation();
+    for (const state of states) {
+      assertChildRollbackCache(state.name, getLorebookDataFingerprint(state.data));
+    }
+  }
   assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
