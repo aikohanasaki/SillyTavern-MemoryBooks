@@ -478,6 +478,11 @@ export function createBranchLorebookController(dependencies) {
         }
     }
 
+    async function areBooksSeparateFromParent(parentChatId, sourceNames) {
+        const parentBooks = await loadParentLorebookNames(parentChatId);
+        return parentBooks ? sourceNames.every(name => !parentBooks.has(normalizeName(name))) : null;
+    }
+
     function hasCheckedOwnership(current) {
         const marker = current.branchMarker;
         return marker?.status === 'skipped'
@@ -520,11 +525,11 @@ export function createBranchLorebookController(dependencies) {
                 return;
             }
 
-            const parentBooks = await loadParentLorebookNames(current.mainChat);
+            const separate = await areBooksSeparateFromParent(current.mainChat, bindings.sourceNames);
             if (!isActiveChat(current) || deps.getChatMetadata?.() !== metadata
                 || getBranchSelectionSignature(captureBranchSelection()) !== originalSelection) return;
             // A failed lookup can reuse evidence for the same parent and set of books.
-            if (!parentBooks || bindings.sourceNames.every(name => !parentBooks.has(normalizeName(name)))) return;
+            if (separate !== false) return;
             await processBranch(previous, current, { bindings, parentSharesBook: true });
         } finally {
             checkingOwnership.delete(metadata);
@@ -629,11 +634,10 @@ export function createBranchLorebookController(dependencies) {
                         return isLorebookOwnedByChat(data, current.chatId, checkedParentChatId)
                             && !hasPendingChildUnhide(data, current.chatId, recoveryBoundary);
                     });
-                const parentBooks = entriesSupportOwnership
-                    ? await loadParentLorebookNames(checkedParentChatId)
-                    : null;
+                const separate = entriesSupportOwnership
+                    && await areBooksSeparateFromParent(checkedParentChatId, bindings.sourceNames);
                 if (!stillSameSelection()) return;
-                if (parentBooks && bindings.sourceNames.every(name => !parentBooks.has(normalizeName(name)))) {
+                if (separate) {
                     const chatMetadata = deps.getChatMetadata?.() || {};
                     // Bindings may come from a failed attempt's retryBindings, which were
                     // cleared from the chat; rebind each book to itself before skipping.
@@ -744,12 +748,13 @@ export function createBranchLorebookController(dependencies) {
         }
     }
 
-    function hasVerifiedCopies(current) {
+    function getVerifiedCopyNames(current) {
         const marker = current.branchMarker;
-        if (marker?.status !== 'completed' || String(marker.branchChatId || '') !== current.chatId) return false;
+        if (marker?.status !== 'completed' || String(marker.branchChatId || '') !== current.chatId) return null;
         const bindings = resolveActiveLorebookBindings(current);
-        return !!bindings && bindings.sourceNames.every(name =>
-            (marker.mappings || []).some(mapping => String(mapping?.copyName || '') === name));
+        if (!bindings || !Array.isArray(marker.mappings) || !bindings.sourceNames.every(name =>
+            marker.mappings.some(mapping => String(mapping?.copyName || '') === name))) return null;
+        return bindings.sourceNames;
     }
 
     return {
@@ -760,7 +765,13 @@ export function createBranchLorebookController(dependencies) {
             return previousSnapshot;
         },
         hasVerifiedCopies(chatId) {
-            return hasVerifiedCopies(capture(chatId));
+            return !!getVerifiedCopyNames(captureBranchSelection(chatId));
+        },
+        getVerifiedCopyNames(chatId) {
+            return getVerifiedCopyNames(captureBranchSelection(chatId));
+        },
+        async verifyParentIsolation(parentChatId, copyNames) {
+            return await areBooksSeparateFromParent(parentChatId, copyNames) === true;
         },
         async handleChatChanged(chatId = null) {
             const current = capture(chatId);
@@ -769,7 +780,7 @@ export function createBranchLorebookController(dependencies) {
             const autoRollbackRequested = !!current.autoRollbackEnabled
                 && !!current.chatId && !!current.mainChat && current.chatId !== current.mainChat;
             const autoRollbackChild = isChildChatForAutoRollback(current);
-            const alreadyCopied = hasVerifiedCopies(current);
+            const alreadyCopied = !!getVerifiedCopyNames(current);
             const checkedOwnership = hasCheckedOwnership(current);
             const alreadySkipped = current.branchMarker?.status === 'skipped'
                 && String(current.branchMarker.branchChatId || '') === current.chatId
@@ -790,7 +801,7 @@ export function createBranchLorebookController(dependencies) {
             }
             const refreshed = capture();
             if (autoRollbackChild && refreshed.chatId === current.chatId) {
-                if (hasVerifiedCopies(refreshed)) {
+                if (getVerifiedCopyNames(refreshed)) {
                     warnedRollbackRefusals.delete(deps.getChatKey?.() || refreshed.chatId);
                     await deps.afterChildReady?.({ chatId: current.chatId, boundary: deps.getMessageCount?.() ?? 0 });
                 } else if (hasCheckedOwnership(refreshed)) {

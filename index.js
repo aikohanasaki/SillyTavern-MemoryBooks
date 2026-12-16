@@ -9,6 +9,7 @@ import {
   chat,
   chat_metadata,
   getCurrentChatId,
+  getRequestHeaders,
   saveMetadata,
   saveChatDebounced,
   saveSettingsDebounced,
@@ -776,6 +777,7 @@ let lorebookRegenerationObserver = null;
 const memoryRollbackDeletionTracker = createMessageDeletionTracker();
 const memoryRollbackChains = new Map();
 const childMemoryRollbackInFlight = new Set();
+const childRollbackIsolationWarnings = new Set();
 let lorebookRegenerationRefreshTimer = null;
 
 function normalizeMemoryBoundaryMode(mode) {
@@ -4488,17 +4490,21 @@ async function showRegenerationVisibilityGuidance(start, end, entryKind = "memor
   }
 }
 
-function getCurrentChatLorebookNames(settings) {
+function getCurrentChatLorebookNames(settings, { forChildRollback = false } = {}) {
   const names = new Set();
   const add = value => {
     const name = String(value || "").trim();
     if (name) names.add(name);
   };
-  add(chat_metadata?.[METADATA_KEY]);
+  const manualMode = settings?.moduleSettings?.manualModeEnabled;
+  if (!forChildRollback || !manualMode) add(chat_metadata?.[METADATA_KEY]);
   const markers = getSceneMarkers() || {};
-  if (settings?.moduleSettings?.manualModeEnabled) {
-    add(getCurrentManualLorebookResolution({ settings, markers }).lorebookName);
+  if (manualMode) {
+    const primary = getCurrentManualLorebookResolution({ settings, markers });
+    if (forChildRollback && primary.source === "character-lock") return null;
+    add(primary.lorebookName);
     const groupSnapshot = createManualGroupLorebookBindingSnapshot(markers);
+    if (forChildRollback && Object.keys(groupSnapshot.locksByMemberKey || {}).length > 0) return null;
     Object.values(groupSnapshot.bindings || {}).forEach(add);
   }
   const context = getCurrentMemoryBooksContext();
@@ -12909,31 +12915,74 @@ async function confirmConsolidationRollback(parentItems) {
   return await popup.show() === POPUP_RESULT.AFFIRMATIVE;
 }
 
-async function saveMemoryRollbackLorebooks(changedStates) {
+async function readStoredChildRollbackBook(name) {
+  const response = await fetch("/api/worldinfo/get", {
+    method: "POST", headers: getRequestHeaders(), cache: "no-cache",
+    body: JSON.stringify({ name }),
+  });
+  const data = response.ok ? await response.json() : null;
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(tr(
+      "STMemoryBooks_AutoRollback_LoadFailed",
+      "Memory rollback could not safely load Memory Book {{name}}. Repair or remove the unavailable book, then try again.",
+      { name },
+    ));
+  }
+  return data;
+}
+
+async function saveMemoryRollbackLorebooks(changedStates, assertChildIsolation = null) {
   const saved = [];
+  const conflict = name => new Error(tr(
+    "STMemoryBooks_AutoRollback_Conflict",
+    "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
+    { name },
+  ));
+  const checkChildWrite = async (name, fingerprint) => {
+    assertChildIsolation();
+    const stored = await readStoredChildRollbackBook(name);
+    const cached = await loadWorldInfo(name);
+    assertChildIsolation();
+    if (getLorebookDataFingerprint(stored) !== fingerprint
+      || getLorebookDataFingerprint(cached) !== fingerprint) throw conflict(name);
+  };
   try {
     for (const state of changedStates.slice().sort((left, right) => left.name.localeCompare(right.name))) {
+      let writtenFingerprint;
       await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
-        const fresh = await loadWorldInfo(state.name);
-        if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) {
-          throw new Error(tr(
-            "STMemoryBooks_AutoRollback_Conflict",
-            "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
-            { name: state.name },
-          ));
+        if (assertChildIsolation) {
+          await checkChildWrite(state.name, state.originalFingerprint);
+        } else {
+          const fresh = await loadWorldInfo(state.name);
+          if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw conflict(state.name);
         }
-        await saveWorldInfo(state.name, state.data, true);
+        assertChildIsolation?.();
+        const output = assertChildIsolation ? structuredClone(state.data) : state.data;
+        if (assertChildIsolation) writtenFingerprint = getLorebookDataFingerprint(output);
+        await saveWorldInfo(state.name, output, true);
+        if (assertChildIsolation) {
+          assertChildIsolation();
+          const stored = await readStoredChildRollbackBook(state.name);
+          assertChildIsolation();
+          if (getLorebookDataFingerprint(stored) !== writtenFingerprint) throw conflict(state.name);
+        }
       });
-      saved.push(state);
+      saved.push({ state, writtenFingerprint });
     }
   } catch (error) {
+    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw error;
     const compensationFailures = [];
-    for (const state of saved.reverse()) {
+    for (const { state, writtenFingerprint } of saved.reverse()) {
       try {
         await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
+          if (assertChildIsolation) {
+            await checkChildWrite(state.name, writtenFingerprint);
+            assertChildIsolation();
+          }
           await saveWorldInfo(state.name, state.originalData, true);
         });
       } catch (compensationError) {
+        if (compensationError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw compensationError;
         compensationFailures.push(`${state.name}: ${compensationError?.message || compensationError}`);
       }
     }
@@ -13068,8 +13117,40 @@ function queueDeletedMessageRollbackUnhideRecovery(chatKey, chatId) {
   });
 }
 
-async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBoundary = null }) {
+function getVerifiedChildRollbackNames(settings, chatId) {
+  const verifiedNames = getBranchLorebookController().getVerifiedCopyNames(chatId);
+  if (!verifiedNames) return null;
+  const activeNames = getCurrentChatLorebookNames(settings, { forChildRollback: true });
+  if (!activeNames?.size) return null;
+  const names = [...activeNames].sort();
+  return names.every(name => verifiedNames.includes(name)) ? names : null;
+}
+
+function childRollbackIsolationError() {
+  const error = new Error("Branch auto-rollback could not verify independent Memory Book copies.");
+  error.code = "STMB_CHILD_ROLLBACK_ISOLATION";
+  return error;
+}
+
+function warnChildRollbackIsolation(chatKey) {
+  if (childRollbackIsolationWarnings.has(chatKey)) return;
+  childRollbackIsolationWarnings.add(chatKey);
+  toastr.warning(translate(
+    "Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.",
+    "STMemoryBooks_AutoRollbackBranchIsolation",
+  ), "STMemoryBooks");
+}
+
+async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBoundary = null, childRollback = null }) {
   const isChildChatRollback = Number.isInteger(childBoundary) && childBoundary >= 0;
+  const copyNames = isChildChatRollback ? childRollback?.copyNames : undefined;
+  const assertChildIsolation = isChildChatRollback ? childRollback?.assertIsolation : undefined;
+  if (isChildChatRollback && (!Array.isArray(copyNames) || copyNames.length === 0
+    || typeof assertChildIsolation !== "function" || typeof childRollback.verifyParentIsolation !== "function")) {
+    throw childRollbackIsolationError();
+  }
+  assertChildIsolation?.();
+  if (isChildChatRollback && hasCompletedChildRollback(chat_metadata, chatId)) return;
   const settings = initializeSettings();
   const options = {
     autoRollbackEnabled: settings.moduleSettings?.autoRollbackEnabled === true,
@@ -13094,9 +13175,17 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   const markers = getSceneMarkers() || {};
   const oldCheckpoint = markers.highestMemoryProcessed;
   if (!isChildChatRollback && (!Number.isFinite(oldCheckpoint) || deletion.start > oldCheckpoint)) return;
-  if (!await waitForMemoryRollbackIdle(chatKey)) return;
+  const idle = await waitForMemoryRollbackIdle(chatKey);
+  assertChildIsolation?.();
+  if (!idle) return;
+  if (isChildChatRollback) {
+    const parentIsSeparate = await childRollback.verifyParentIsolation();
+    assertChildIsolation();
+    if (!parentIsSeparate) throw childRollbackIsolationError();
+  }
 
-  const states = await loadMemoryRollbackLorebooks(settings);
+  const states = await loadMemoryRollbackLorebooks(settings, copyNames);
+  assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   const affectedPreview = states.flatMap(state => {
     const result = collectRollbackMemories(state.data, {
@@ -13164,11 +13253,14 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
         { details: dependencyIssues.slice(0, 8).join("; ") },
       ));
     }
-    if (!await confirmConsolidationRollback(consolidationParents)
+    const confirmed = await confirmConsolidationRollback(consolidationParents);
+    assertChildIsolation?.();
+    if (!confirmed
       || getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
 
   await revalidateMemoryRollbackLorebooks(states);
+  assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
   const rollbackRanges = states.flatMap(state => Object.entries(state.data?.entries || {})
@@ -13240,7 +13332,8 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
       prefixEnd: deletedUnhideRanges.at(-1).end, fingerprint: deletedUnhideFingerprint };
     for (const state of changedStates) state.data[pendingDeletedUnhideKey] = record;
   }
-  await saveMemoryRollbackLorebooks(changedStates);
+  await saveMemoryRollbackLorebooks(changedStates, assertChildIsolation);
+  assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
   // Match the saved rollback before unhide replay can fail or switch chats.
@@ -13259,7 +13352,9 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
 
   for (const range of unhideRanges) {
+    assertChildIsolation?.();
     await executeSlashCommands(`/unhide ${range.start}-${range.end}`);
+    assertChildIsolation?.();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
   // Replay the whole receipt after interruption: /unhide is idempotent. Only
@@ -13271,7 +13366,8 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
       return { ...state, data, originalData: state.data,
         originalFingerprint: getLorebookDataFingerprint(state.data) };
     });
-    await saveMemoryRollbackLorebooks(cleanupStates);
+    await saveMemoryRollbackLorebooks(cleanupStates, assertChildIsolation);
+    assertChildIsolation?.();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
 
@@ -13285,6 +13381,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     }
   }
   if (isChildChatRollback) {
+    assertChildIsolation();
     const stmbMetadata = chat_metadata.STMemoryBooks && typeof chat_metadata.STMemoryBooks === "object"
       ? chat_metadata.STMemoryBooks
       : (chat_metadata.STMemoryBooks = {});
@@ -13330,29 +13427,52 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
   const settings = initializeSettings();
   if (settings.moduleSettings?.autoRollbackEnabled !== true
     || settings.moduleSettings?.autoRollbackApplyToBranches !== true) return;
-  if (!getBranchLorebookController().hasVerifiedCopies(chatId)) {
-    toastr.warning(translate(
-      "Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.",
-      "STMemoryBooks_AutoRollbackBranchIsolation",
-    ), "STMemoryBooks");
+  const metadata = chat_metadata;
+  if (hasCompletedChildRollback(metadata, chatId)) return;
+  const parentChatId = String(metadata?.main_chat || "").trim();
+  const chatKey = getStmbChatKey();
+  const copyNames = getVerifiedChildRollbackNames(settings, chatId);
+  if (!copyNames || !parentChatId || parentChatId === chatId || getMemoryRollbackChatId() !== chatId
+    || !Number.isInteger(boundary) || boundary < 0) {
+    warnChildRollbackIsolation(chatKey);
     return;
   }
-  if (hasCompletedChildRollback(chat_metadata, chatId)) return;
 
-  const chatKey = getStmbChatKey();
   const runKey = JSON.stringify([chatKey, chatId, boundary]);
   if (childMemoryRollbackInFlight.has(runKey)) return;
   childMemoryRollbackInFlight.add(runKey);
+  const copySignature = JSON.stringify(copyNames);
+  const childRollback = {
+    copyNames,
+    assertIsolation() {
+      if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId || chat_metadata !== metadata
+        || String(chat_metadata?.main_chat || "").trim() !== parentChatId) throw childRollbackIsolationError();
+      const liveSettings = initializeSettings();
+      if (liveSettings.moduleSettings?.autoRollbackEnabled !== true
+        || liveSettings.moduleSettings?.autoRollbackApplyToBranches !== true
+        || liveSettings.moduleSettings?.copyMemoryBooksOnBranch === false
+        || JSON.stringify(getVerifiedChildRollbackNames(liveSettings, chatId)) !== copySignature) {
+        throw childRollbackIsolationError();
+      }
+    },
+    verifyParentIsolation: () => getBranchLorebookController().verifyParentIsolation(parentChatId, copyNames),
+  };
   const previous = memoryRollbackChains.get(chatKey) || Promise.resolve();
   const current = previous.catch(() => {}).then(() => executeMemoryAutoRollback({
     chatKey,
     chatId,
     childBoundary: boundary,
+    childRollback,
   }));
   memoryRollbackChains.set(chatKey, current);
   try {
     await current;
+    childRollbackIsolationWarnings.delete(chatKey);
   } catch (error) {
+    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+      warnChildRollbackIsolation(chatKey);
+      return;
+    }
     console.error("STMemoryBooks: Branch/checkpoint auto-rollback failed:", error);
     toastr.error(error?.message || String(error), translate("Memory rollback failed", "STMemoryBooks_AutoRollback_Failed"), {
       timeOut: 0,
