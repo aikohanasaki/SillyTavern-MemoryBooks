@@ -289,6 +289,7 @@ import {
   createMessageDeletionTracker,
   fingerprintRollbackEntry,
   planSidePromptRestorations,
+  orderLinkedRollbackWrites,
   validateAndExpandLinkedRollbackSelections,
 } from "./memoryRollback.js";
 import {
@@ -12975,6 +12976,12 @@ function rollbackRecoveryFailure(error, failures) {
 
 async function saveChildRollbackLorebooks(states, childRollback) {
   const attempted = [];
+  const possiblyChanged = new Set();
+  const reportUnresolved = (originalError, name, recoveryError) => rollbackRecoveryFailure(
+    originalError,
+    Array.from(possiblyChanged, book =>
+      book === name ? `${book}: ${recoveryError?.message || recoveryError}` : book),
+  );
   const prepareWrite = async (name, fingerprint, ...knownCache) => {
     childRollback.assertIsolation();
     await verifyStoredChildRollbackBook(name, fingerprint);
@@ -13026,6 +13033,7 @@ async function saveChildRollbackLorebooks(states, childRollback) {
         await prepareWrite(state.name, state.originalFingerprint);
         const attempt = { ...state, output, writtenFingerprint, confirmed: false };
         attempted.push(attempt);
+        possiblyChanged.add(attempt.name);
         await write(attempt);
       });
     }
@@ -13038,10 +13046,11 @@ async function saveChildRollbackLorebooks(states, childRollback) {
     for (const attempt of attempted.filter(item => !item.confirmed)) {
       try {
         await reconcile(attempt);
+        if (!attempt.confirmed) possiblyChanged.delete(attempt.name);
       } catch (recoveryError) {
         repairOwnCache(attempt);
         if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw recoveryError;
-        throw rollbackRecoveryFailure(error, [`${attempt.name}: ${recoveryError?.message || recoveryError}`]);
+        throw reportUnresolved(error, attempt.name, recoveryError);
       }
     }
 
@@ -13058,6 +13067,7 @@ async function saveChildRollbackLorebooks(states, childRollback) {
           started = true;
           await write(restore);
         });
+        possiblyChanged.delete(restore.name);
       } catch (recoveryError) {
         if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
           if (started && !restore.confirmed) repairOwnCache(restore);
@@ -13069,11 +13079,14 @@ async function saveChildRollbackLorebooks(states, childRollback) {
           } catch (readError) {
             repairOwnCache(restore);
             if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw readError;
-            throw rollbackRecoveryFailure(error, [`${restore.name}: ${readError?.message || readError}`]);
+            throw reportUnresolved(error, restore.name, readError);
           }
-          if (restore.confirmed) continue;
+          if (restore.confirmed) {
+            possiblyChanged.delete(restore.name);
+            continue;
+          }
         }
-        throw rollbackRecoveryFailure(error, [`${restore.name}: ${recoveryError?.message || recoveryError}`]);
+        throw reportUnresolved(error, restore.name, recoveryError);
       }
     }
     throw error;
@@ -13081,8 +13094,8 @@ async function saveChildRollbackLorebooks(states, childRollback) {
 }
 
 async function saveMemoryRollbackLorebooks(changedStates, childRollback = null) {
+  if (childRollback) return saveChildRollbackLorebooks(changedStates, childRollback);
   const states = changedStates.slice().sort((left, right) => left.name.localeCompare(right.name));
-  if (childRollback) return saveChildRollbackLorebooks(states, childRollback);
 
   const saved = [];
   try {
@@ -13419,8 +13432,13 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     });
   }
 
-  const changedStates = states.filter(state =>
+  let changedStates = states.filter(state =>
     getLorebookDataFingerprint(state.data) !== state.originalFingerprint);
+  if (childGuard) {
+    const { ordered, issues } = orderLinkedRollbackWrites(states, changedStates);
+    if (issues.length > 0) throw new Error(issues.join("; "));
+    changedStates = ordered;
+  }
   // Keep recovery data in the same write as the deletions it describes. Chat
   // metadata saves are debounced and cannot provide that guarantee.
   const pendingUnhideKey = "STMB_pendingChildRollbackUnhide";
@@ -13480,7 +13498,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   // Replay the whole receipt after interruption: /unhide is idempotent. Only
   // discard receipts once every range has run in the intended chat.
   if (pendingUnhideStates.length > 0) {
-    const cleanupStates = pendingUnhideStates.map(state => {
+    const cleanupStates = states.filter(state => pendingUnhideStates.includes(state)).map(state => {
       const data = structuredClone(state.data);
       delete data[pendingUnhideKey];
       return { ...state, data, originalData: state.data,

@@ -342,6 +342,48 @@ export function validateAndExpandLinkedRollbackSelections(states, selectionsByBo
     return issues;
 }
 
+export function orderLinkedRollbackWrites(states, changedStates) {
+    const deletedByBook = new Map();
+    const dependentsByBook = new Map();
+    for (const state of changedStates) {
+        const retained = new Set(Object.entries(state.data?.entries || {})
+            .map(([key, entry]) => getEntryUid(entry, key)));
+        const deleted = new Set(Object.entries(state.originalData?.entries || {})
+            .map(([key, entry]) => getEntryUid(entry, key)).filter(uid => !retained.has(uid)));
+        deletedByBook.set(state.name, deleted);
+        dependentsByBook.set(state.name, new Set());
+    }
+
+    for (const state of states) {
+        for (const [key, entry] of Object.entries(state.originalData?.entries || {})) {
+            const canonicalBook = String(entry?.STMB_canonicalLorebook || '').trim();
+            const canonicalUid = String(entry?.STMB_canonicalEntryUid ?? '').trim();
+            if (!canonicalUid || !deletedByBook.get(canonicalBook)?.has(canonicalUid)) continue;
+            const uid = getEntryUid(entry, key);
+            if (!deletedByBook.get(state.name)?.has(uid)) {
+                return { issues: [`Deleting canonical entry ${canonicalUid} in ${canonicalBook} would leave linked entry ${uid} in ${state.name}`] };
+            }
+            if (state.name !== canonicalBook) dependentsByBook.get(canonicalBook).add(state.name);
+        }
+    }
+
+    // Every persisted prefix must leave canonicals for all surviving links.
+    // Compensation runs in reverse, so it restores canonicals before links.
+    const ordered = [];
+    const planned = new Set();
+    while (ordered.length < changedStates.length) {
+        const next = changedStates.find(state => !planned.has(state.name)
+            && Array.from(dependentsByBook.get(state.name)).every(name => planned.has(name)));
+        if (!next) {
+            const blocked = changedStates.filter(state => !planned.has(state.name)).map(state => state.name);
+            return { issues: [`Branch rollback was skipped because linked Memory Books have circular dependencies: ${blocked.join(', ')}`] };
+        }
+        ordered.push(next);
+        planned.add(next.name);
+    }
+    return { ordered, issues: [] };
+}
+
 export function collectConsolidationRollbackPlan(lorebookData, selectedMemoryUids) {
     const entries = Object.entries(lorebookData?.entries || {});
     const byUid = new Map(entries.map(([key, entry]) => [getEntryUid(entry, key), { key, entry }]));

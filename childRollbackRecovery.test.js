@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { hasCompletedChildRollback } from './branchLorebooks.js';
-import { getChildRollbackUnhideRanges, validateAndExpandLinkedRollbackSelections } from './memoryRollback.js';
+import { getChildRollbackUnhideRanges, orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections } from './memoryRollback.js';
 
 const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
 const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -89,7 +89,7 @@ function harness() {
         },
         // Model two selected disjoint ranges, including selection expansion.
         collectRollbackMemories: data => ({ selected: Object.values(data.entries).map(entry => ({ uid: String(entry.uid) })), ambiguous: [] }),
-        validateAndExpandLinkedRollbackSelections, computeRollbackCheckpoint: () => null,
+        orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections, computeRollbackCheckpoint: () => null,
         collectConsolidationRollbackPlan: () => ({ parents: [], issues: [] }),
         confirmConsolidationRollback: async () => true, revalidateMemoryRollbackLorebooks: async () => {},
         getRangeFromMemoryEntry: entry => ({ start: entry.start, end: entry.end }),
@@ -145,7 +145,9 @@ function harness() {
         eventSource: { emit: () => {} }, event_types: { WORLDINFO_UPDATED: 'worldinfo-updated' }, MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
         refreshMemoryBoundaryUi: () => {}, refreshPopupContent: async () => {},
         toastr: { success: () => {}, warning: key => state.warnings.push(key), error: message => state.errors.push(message) },
-        tr: fallback => fallback,
+        tr: (key, _fallback, values) => values?.books || values?.details
+            ? `${key}: ${values.books ?? values.details}`
+            : key,
         translate: (_fallback, key) => key,
     });
     vm.runInContext(implementation, context);
@@ -621,4 +623,101 @@ test('a rejected native save does not repair over a different local cache assign
     assert.equal(Map.prototype.get.call(state.cache, 'book'), localEdit);
     assert.deepEqual(state.commands, []);
     assert.equal(state.errors.length, 1);
+});
+
+
+function linkedEntries(canonicalBook, uid = 1, canonicalUid = uid) {
+    return { uid, start: 33, end: 44, STMB_start: 33, STMB_end: 44,
+        STMB_chatId: 'child', STMB_canonicalLorebook: canonicalBook, STMB_canonicalEntryUid: String(canonicalUid) };
+}
+
+function linkedBooks(canonicalBook) {
+    const state = harness();
+    state.groupBindings = { Alice: 'zcompanion' };
+    state.verifiedNames = ['book', 'zcompanion'];
+    state.disk = { entries: { 1: linkedEntries(canonicalBook, 1, canonicalBook === 'book' ? 1 : 2) } };
+    state.extraBooks.zcompanion = { entries: { 2: linkedEntries(canonicalBook, 2, canonicalBook === 'book' ? 1 : 2) } };
+    return state;
+}
+
+test('reopening recovers when the dependent rejects its save and cannot initially be read', async () => {
+    const state = linkedBooks('book');
+    state.beforeBookWrite = name => name === 'zcompanion' ? 500 : undefined;
+    state.beforeStoredRead = name => {
+        if (name === 'zcompanion' && state.writtenBooks.includes(name)) return { ok: false, status: 500 };
+    };
+    await state.run();
+    const firstWrites = [...state.writtenBooks];
+    assert.deepEqual(state.commands, []);
+
+    state.beforeBookWrite = undefined;
+    state.beforeStoredRead = undefined;
+    await state.run();
+    assert.deepEqual(state.errors.slice(1), []);
+    assert.deepEqual(firstWrites, ['zcompanion']);
+    assert.deepEqual(state.disk.entries, {});
+    assert.deepEqual(state.extraBooks.zcompanion.entries, {});
+    assert.equal(state.disk[receiptKey], undefined);
+    assert.equal(state.extraBooks.zcompanion[receiptKey], undefined);
+    assert.deepEqual(state.commands, ['/unhide 33-36']);
+});
+
+for (const canonicalBook of ['book', 'zcompanion']) {
+    test(`linked recovery with canonical ${canonicalBook} reports both books and safely reopens`, async () => {
+        const state = linkedBooks(canonicalBook);
+        const dependentBook = canonicalBook === 'book' ? 'zcompanion' : 'book';
+        state.beforeBookWrite = name => name === canonicalBook ? 500 : undefined;
+        state.beforeStoredRead = name => {
+            if (name === canonicalBook && state.writtenBooks.includes(name)) return { ok: false, status: 500 };
+        };
+        await state.run();
+        assert.deepEqual(state.writtenBooks, [dependentBook, canonicalBook]);
+        assert.deepEqual(state.commands, []);
+        assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed:/);
+        assert.match(state.errors[0], /\bbook\b/);
+        assert.match(state.errors[0], /\bzcompanion\b/);
+        const savedBooks = { book: state.disk, zcompanion: state.extraBooks.zcompanion };
+        assert.deepEqual(savedBooks[dependentBook].entries, {});
+        assert.ok(savedBooks[dependentBook][receiptKey]);
+        assert.equal(Object.keys(savedBooks[canonicalBook].entries).length, 1);
+
+        state.beforeBookWrite = undefined;
+        state.beforeStoredRead = undefined;
+        await state.run();
+        assert.deepEqual(state.errors.slice(1), []);
+        assert.deepEqual(state.disk.entries, {});
+        assert.deepEqual(state.extraBooks.zcompanion.entries, {});
+        assert.equal(state.disk[receiptKey], undefined);
+        assert.equal(state.extraBooks.zcompanion[receiptKey], undefined);
+        assert.deepEqual(state.commands, ['/unhide 33-36']);
+    });
+}
+
+test('refuses cyclic linked-book removals before any save', async () => {
+    const state = linkedBooks('book');
+    state.disk.entries[3] = linkedEntries('zcompanion', 3, 4);
+    state.extraBooks.zcompanion.entries[4] = linkedEntries('zcompanion', 4);
+    await state.run();
+    assert.deepEqual(state.writtenBooks, []);
+    assert.deepEqual(state.commands, []);
+    assert.match(state.errors[0], /rollback was skipped.*circular dependencies:.*book.*zcompanion/);
+});
+
+
+test('linked compensation restores the canonical before restoring its dependent', async () => {
+    const state = linkedBooks('book');
+    const originalCanonical = structuredClone(state.disk);
+    const originalDependent = structuredClone(state.extraBooks.zcompanion);
+    let failed = false;
+    state.beforeStoredRead = name => {
+        if (failed || name !== 'book' || !state.writtenBooks.includes(name)) return;
+        failed = true;
+        return { ok: false, status: 500 };
+    };
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion']);
+    assert.deepEqual(state.disk, originalCanonical);
+    assert.deepEqual(state.extraBooks.zcompanion, originalDependent);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
 });
