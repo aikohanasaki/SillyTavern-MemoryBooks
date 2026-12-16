@@ -62,6 +62,7 @@ import { createBranchLorebookController } from "./branchLorebooks.js";
 import {
   initializePendingProgress, progressChatLoaded, captureProgressSource, buildProgressOrigin,
   guardPendingProgress, hasPendingProgress, invalidatePendingProgress, showPendingProgress, pendingProgressLabel,
+  readChat as readStoredChat,
 } from "./stmbProgress.js";
 import {
   handleAutoSummaryMessageReceived,
@@ -678,6 +679,12 @@ function getBranchLorebookController() {
     getMessageCount: () => chat?.length || 0,
     getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
+    loadChatMetadata: async parentChatId => {
+      const ref = getCurrentStmbChatRef();
+      if (ref.type !== "group" && !ref.avatarUrl) return null;
+      const records = await readStoredChat({ ...ref, fileName: parentChatId, chatId: parentChatId });
+      return Array.isArray(records) ? records[0]?.chat_metadata : null;
+    },
     getSettings: initializeSettings,
     isGroupChat: () => !!getCurrentMemoryBooksContext()?.isGroupChat,
     isNarratorMode: () => !!getCurrentMemoryBooksContext()?.isNarratorMode,
