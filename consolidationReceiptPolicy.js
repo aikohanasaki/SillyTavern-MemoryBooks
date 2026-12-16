@@ -20,6 +20,22 @@ export function consolidationSourceContentHash(entry) {
     return consolidationSourceHash(content);
 }
 
+/** Finished checkpoints are only needed while a queued recovery job might still read them. */
+export const FINISHED_CHECKPOINT_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Removes finished checkpoints (dismissed, or completed with post effects done) created more
+ * than keepMs ago, in place. Unfinished ones are always kept. Returns how many were removed.
+ */
+export function pruneFinishedCheckpoints(list, now = Date.now(), keepMs = FINISHED_CHECKPOINT_KEEP_MS) {
+    const finished = item => item?.status === 'dismissed'
+        || (item?.status === 'completed' && item.postEffectsDone === true);
+    const kept = list.filter(item => !finished(item) || !(now - Number(item.createdAt) > keepMs));
+    const removed = list.length - kept.length;
+    if (removed) list.splice(0, list.length, ...kept);
+    return removed;
+}
+
 export function inspectConsolidationReceipt(lorebook, checkpoint) {
     const entries = Object.values(lorebook?.entries || {});
     const matches = entries.filter(entry => entry.STMB_consolidationCommitId === checkpoint.id);
