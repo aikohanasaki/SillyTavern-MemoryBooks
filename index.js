@@ -21,6 +21,7 @@ import { advancedPromptOrderButton, bindPromptBlockOrderButton } from './promptB
 import { Popup, POPUP_TYPE, POPUP_RESULT } from "../../../popup.js";
 import {
   extension_settings,
+  getContext,
 } from "../../../extensions.js";
 import { SlashCommandParser } from "../../../slash-commands/SlashCommandParser.js";
 import { SlashCommand } from "../../../slash-commands/SlashCommand.js";
@@ -59,7 +60,9 @@ import {
   normalizeLorebookEntrySettings,
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
-import { createBranchLorebookController } from "./branchLorebooks.js";
+import {
+  createBranchLorebookController, getGroupChatMetadata, hasCompletedChildRollback,
+} from "./branchLorebooks.js";
 import {
   initializePendingProgress, progressChatLoaded, captureProgressSource, buildProgressOrigin,
   guardPendingProgress, hasPendingProgress, invalidatePendingProgress, showPendingProgress, pendingProgressLabel,
@@ -682,12 +685,17 @@ function getBranchLorebookController() {
 
   branchLorebookController = createBranchLorebookController({
     getCurrentChatId,
+    getChatKey: getStmbChatKey,
     getChatMessages: () => chat,
     getMessageCount: () => chat?.length || 0,
     getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
     loadChatMetadata: async parentChatId => {
       const ref = getCurrentStmbChatRef();
+      if (ref.type === "group") {
+        const metadata = getGroupChatMetadata(getContext()?.groups, ref.groupId, parentChatId);
+        if (metadata) return metadata;
+      }
       if (ref.type !== "group" && !ref.avatarUrl) return null;
       const records = await readStoredChat({ ...ref, fileName: parentChatId, chatId: parentChatId });
       return Array.isArray(records) ? records[0]?.chat_metadata : null;
@@ -13322,8 +13330,6 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
   const settings = initializeSettings();
   if (settings.moduleSettings?.autoRollbackEnabled !== true
     || settings.moduleSettings?.autoRollbackApplyToBranches !== true) return;
-  const stmbMetadata = chat_metadata?.STMemoryBooks;
-  const branchMarker = stmbMetadata?.branchLorebookCopies;
   if (!getBranchLorebookController().hasVerifiedCopies(chatId)) {
     toastr.warning(translate(
       "Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.",
@@ -13331,9 +13337,7 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
     ), "STMemoryBooks");
     return;
   }
-  const prior = stmbMetadata.autoRollbackForChild;
-  if (prior?.version === 1 && prior.status === "completed"
-    && String(prior.childChatId || "") === String(chatId || "")) return;
+  if (hasCompletedChildRollback(chat_metadata, chatId)) return;
 
   const chatKey = getStmbChatKey();
   const runKey = JSON.stringify([chatKey, chatId, boundary]);

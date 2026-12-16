@@ -1,7 +1,7 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
-import { fingerprintRollbackEntry, remapSidePromptChatIdentity } from './memoryRollback.js';
+import { fingerprintRollbackEntry, getChildRollbackUnhideRanges, remapSidePromptChatIdentity } from './memoryRollback.js';
 
 export const BRANCH_LOREBOOK_METADATA_KEY = 'branchLorebookCopies';
 export const BRANCH_LOREBOOK_METADATA_VERSION = 1;
@@ -245,6 +245,29 @@ function getBoundLorebookNames(chatMetadata) {
     ].map(name => normalizeName(String(name || '').trim())).filter(Boolean));
 }
 
+export function getGroupChatMetadata(groups, groupId, chatId) {
+    if (!Array.isArray(groups) || !groupId || !chatId) return null;
+    const group = groups.find(item => String(item?.id) === String(groupId));
+    if (!group) return null;
+    const activeChat = String(group.chat_id) === String(chatId);
+    const pastMetadata = group.past_metadata ?? {};
+    if (!activeChat && !Object.hasOwn(pastMetadata, chatId)) return null;
+    const metadata = activeChat ? group.chat_metadata : pastMetadata[chatId];
+    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : null;
+}
+
+export function hasCompletedChildRollback(chatMetadata, chatId) {
+    const prior = getStmbMetadata(chatMetadata)?.autoRollbackForChild;
+    return prior?.version === 1 && prior.status === 'completed'
+        && String(prior.childChatId || '') === String(chatId || '');
+}
+
+function hasPendingChildUnhide(data, chatId, boundary) {
+    const receipt = data.STMB_pendingChildRollbackUnhide;
+    return receipt?.version === 1 && receipt.chatId === chatId
+        && Array.isArray(receipt.ranges) && getChildRollbackUnhideRanges(receipt.ranges, boundary).length > 0;
+}
+
 function getSelectedPrimary(snapshot) {
     return snapshot.manualModeEnabled
         ? snapshot.lockedLorebookName || snapshot.manualLorebook
@@ -332,6 +355,7 @@ export function createBranchLorebookController(dependencies) {
     const deps = dependencies || {};
     let previousSnapshot = null;
     const checkingOwnership = new WeakSet();
+    const warnedRollbackRefusals = new Map();
 
     function translate(fallback, key) {
         return typeof deps.translate === 'function' ? deps.translate(fallback, key) : fallback;
@@ -466,50 +490,49 @@ export function createBranchLorebookController(dependencies) {
         return JSON.stringify([parentChatId, [...bindings.sourceNames].sort()]);
     }
 
+    function warnRefusedRollback(current) {
+        if (hasCompletedChildRollback(deps.getChatMetadata?.(), current.chatId)) return;
+        const bindings = resolveActiveLorebookBindings(current);
+        if (!bindings) return;
+        const signature = getOwnershipBindingSignature(current.mainChat, bindings);
+        if (current.branchMarker.checkedBindingSignature !== signature) return;
+        const chatKey = deps.getChatKey?.() || current.chatId;
+        if (warnedRollbackRefusals.get(chatKey) === signature) return;
+        warnedRollbackRefusals.set(chatKey, signature);
+        notify('warning', translate(
+            'Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.',
+            'STMemoryBooks_AutoRollbackBranchIsolation',
+        ));
+    }
+
     async function recheckOwnedBranch(previous, current) {
         const metadata = deps.getChatMetadata?.();
         const bindings = resolveActiveLorebookBindings(current);
         if (!metadata || typeof metadata !== 'object' || !bindings || !isActiveChat(current)
             || checkingOwnership.has(metadata)) return;
 
-        const originalBindings = JSON.stringify(bindings);
+        const originalSelection = getBranchSelectionSignature(current);
         const bindingSignature = getOwnershipBindingSignature(current.mainChat, bindings);
-        const checkedSameBindings = current.branchMarker.checkedBindingSignature === bindingSignature;
-        const stillSameSelection = () => {
-            if (!isActiveChat(current) || deps.getChatMetadata?.() !== metadata) return false;
-            const latest = captureBranchSelection();
-            return latest.mainChat === current.mainChat
-                && isChildChatForAutoRollback(latest)
-                && hasCheckedOwnership(latest)
-                && JSON.stringify(resolveActiveLorebookBindings(latest)) === originalBindings;
-        };
         checkingOwnership.add(metadata);
         try {
-            const parentBooks = await loadParentLorebookNames(current.mainChat);
-            if (!stillSameSelection()) return;
-
-            if (parentBooks && bindings.sourceNames.every(name => !parentBooks.has(normalizeName(name)))) {
-                if (!checkedSameBindings) {
-                    const marker = getStmbMetadata(metadata)[BRANCH_LOREBOOK_METADATA_KEY];
-                    marker.checkedBindingSignature = bindingSignature;
-                    try {
-                        await deps.saveMetadata?.();
-                    } catch (error) {
-                        deps.logger?.warn?.('STMemoryBooks: Could not save the checked branch Memory Book bindings:', error);
-                    }
-                }
+            if (current.branchMarker.checkedBindingSignature !== bindingSignature) {
+                await processBranch(previous, current, { bindings });
                 return;
             }
+
+            const parentBooks = await loadParentLorebookNames(current.mainChat);
+            if (!isActiveChat(current) || deps.getChatMetadata?.() !== metadata
+                || getBranchSelectionSignature(captureBranchSelection()) !== originalSelection) return;
             // A failed lookup can reuse evidence for the same parent and set of books.
-            if (!parentBooks && checkedSameBindings) return;
-            await processBranch(previous, current, bindings);
+            if (!parentBooks || bindings.sourceNames.every(name => !parentBooks.has(normalizeName(name)))) return;
+            await processBranch(previous, current, { bindings, parentSharesBook: true });
         } finally {
             checkingOwnership.delete(metadata);
         }
     }
 
-    async function processBranch(previous, current, recheckedBindings = null) {
-        const parentChatId = recheckedBindings ? current.mainChat : String(
+    async function processBranch(previous, current, { bindings: selectedBindings, parentSharesBook = false } = {}) {
+        const parentChatId = selectedBindings ? current.mainChat : String(
             (current.branchMarker?.branchChatId === current.chatId
                 ? current.branchMarker.parentChatId
                 : current.mainChat === previous.chatId ? previous.chatId : current.mainChat) ||
@@ -528,7 +551,7 @@ export function createBranchLorebookController(dependencies) {
             // Resolve the primary book through STMB's established manual/chat-bound
             // selection path. Recapture afterward because manual selection may update
             // the child chat's metadata before returning.
-            const resolvedPrimary = !recheckedBindings && typeof deps.getEffectiveLorebookName === 'function'
+            const resolvedPrimary = !selectedBindings && typeof deps.getEffectiveLorebookName === 'function'
                 ? await deps.getEffectiveLorebookName()
                 : undefined;
             assertActiveChat(current);
@@ -554,7 +577,7 @@ export function createBranchLorebookController(dependencies) {
             const expectUpdatedSelection = () => {
                 expectedSelection = getBranchSelectionSignature(captureBranchSelection(current.chatId));
             };
-            const bindings = recheckedBindings
+            const bindings = selectedBindings
                 || resolveActiveLorebookBindings(live, resolvedPrimary)
                 || (current.branchMarker?.status === 'failed'
                     ? cloneValue(current.branchMarker.retryBindings || null)
@@ -595,15 +618,18 @@ export function createBranchLorebookController(dependencies) {
                     sourceDataByName.set(sourceName, data);
                 }
 
-                // A child chat opened without a copy marker (e.g. a branch made before
-                // copying existed) may already be bound to its own books. Copying those
-                // would fork the child's own history, so record it as handled only
-                // after checking that the parent is bound to none of those books.
-                const hasChildEntries = !recheckedBindings && bindings.sourceNames.length > 0
-                    && bindings.sourceNames.every(name =>
-                        isLorebookOwnedByChat(sourceDataByName.get(name), current.chatId, parentChatId));
+                // Check the book contents and the parent bindings before keeping the books.
+                // A matching interrupted rollback must resume on an independent copy.
                 const checkedParentChatId = current.mainChat || parentChatId;
-                const parentBooks = hasChildEntries
+                const recoveryBoundary = isChildChatForAutoRollback(current)
+                    && !hasCompletedChildRollback(metadata, current.chatId) ? deps.getMessageCount?.() ?? 0 : 0;
+                const entriesSupportOwnership = !parentSharesBook && bindings.sourceNames.length > 0
+                    && bindings.sourceNames.every(name => {
+                        const data = sourceDataByName.get(name);
+                        return isLorebookOwnedByChat(data, current.chatId, checkedParentChatId)
+                            && !hasPendingChildUnhide(data, current.chatId, recoveryBoundary);
+                    });
+                const parentBooks = entriesSupportOwnership
                     ? await loadParentLorebookNames(checkedParentChatId)
                     : null;
                 if (!stillSameSelection()) return;
@@ -763,8 +789,13 @@ export function createBranchLorebookController(dependencies) {
                 await processBranch(previous, current);
             }
             const refreshed = capture();
-            if (autoRollbackChild && refreshed.chatId === current.chatId && hasVerifiedCopies(refreshed)) {
-                await deps.afterChildReady?.({ chatId: current.chatId, boundary: deps.getMessageCount?.() ?? 0 });
+            if (autoRollbackChild && refreshed.chatId === current.chatId) {
+                if (hasVerifiedCopies(refreshed)) {
+                    warnedRollbackRefusals.delete(deps.getChatKey?.() || refreshed.chatId);
+                    await deps.afterChildReady?.({ chatId: current.chatId, boundary: deps.getMessageCount?.() ?? 0 });
+                } else if (hasCheckedOwnership(refreshed)) {
+                    warnRefusedRollback(refreshed);
+                }
             }
             previousSnapshot = capture();
             return autoRollbackChild || shouldCopyForChatChange(previous, current);

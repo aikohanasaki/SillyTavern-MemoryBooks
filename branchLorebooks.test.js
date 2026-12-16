@@ -9,6 +9,7 @@ import {
     applyBranchLorebookBindings,
     cloneLorebookForBranch,
     createBranchLorebookController,
+    getGroupChatMetadata,
     isChildChatForAutoRollback,
     isLorebookOwnedByChat,
     planBranchLorebookCopies,
@@ -216,6 +217,21 @@ test('separates locked group locals from branch-copy sources', () => {
     });
 });
 
+test('reads active and older chat metadata only from the requested group', () => {
+    const active = { world_info: 'Active Book' };
+    const older = { STMemoryBooks: { manualLorebook: 'Older Book' } };
+    const groups = [
+        { id: 4, chat_id: 'active', chat_metadata: active, past_metadata: { older, invalid: [] } },
+        { id: 5, chat_id: 'older', chat_metadata: { world_info: 'Another Group' } },
+    ];
+    assert.equal(getGroupChatMetadata(groups, '4', 'active'), active);
+    assert.equal(getGroupChatMetadata(groups, '4', 'older'), older);
+    assert.equal(getGroupChatMetadata(groups, '4', 'missing'), null);
+    assert.equal(getGroupChatMetadata(groups, '4', 'invalid'), null);
+    assert.equal(getGroupChatMetadata(groups, '4', 'toString'), null);
+    assert.equal(getGroupChatMetadata(groups, '6', 'older'), null);
+});
+
 function createHarness({
     manualMode = false,
     isGroup = false,
@@ -228,6 +244,7 @@ function createHarness({
     loadChatMetadata = async chatId => chatId === 'Parent' ? structuredClone(parentMetadata) : null,
     updateWorldInfoList = null,
     saveMetadata = null,
+    messageCount = 0,
 }) {
     let state = {
         chatId: 'Parent',
@@ -244,6 +261,7 @@ function createHarness({
     const controller = createBranchLorebookController({
         getCurrentChatId: () => state.chatId,
         getChatMessages: () => state.messages,
+        getMessageCount: () => messageCount,
         getChatMetadata: () => state.metadata,
         loadChatMetadata,
         getSettings: () => ({
@@ -638,6 +656,8 @@ test('does not fork a book an existing child chat already owns', async () => {
     assert.equal(marker.branchChatId, 'Old Branch');
     assert.equal(harness.childReadyCount, 0);
     assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), false);
+    assert.equal(harness.notifications.filter(({ level, message }) =>
+        level === 'warning' && /independent copies/.test(message)).length, 1);
 
     const notificationCount = harness.notifications.length;
     await harness.controller.handleChatChanged('Old Branch');
@@ -726,7 +746,7 @@ test('leaves the unchanged manual book bound after a temporary parent read failu
 for (const failParentRead of [false, true]) {
     const scenario = failParentRead ? 'during a parent read failure' : 'with the parent available';
     test(`copies the parent's unchanged manual book after the child selects it ${scenario}`, async () => {
-        const parentBook = { entries: { 1: { uid: 1, content: 'Parent past' } } };
+        const parentBook = { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch', content: 'Shared past' } } };
         const childBook = { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch' } } };
         const parentMetadata = { STMemoryBooks: { manualLorebook: 'Parent Book' } };
         let parentUnavailable = false;
@@ -768,7 +788,7 @@ test('remembers a new separate manual selection after the parent confirms it', a
         parentMetadata,
         worlds: {
             'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } },
-            'New Manual Book': { entries: {} },
+            'New Manual Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } },
         },
         loadChatMetadata: async () => {
             if (parentUnavailable) throw new Error('Parent chat temporarily unavailable');
@@ -794,6 +814,76 @@ test('remembers a new separate manual selection after the parent confirms it', a
     assert.equal(harness.metadataSaveCount, 2);
     assert.equal(harness.childReadyCount, 0);
 });
+
+for (const { entries, parentUnavailable, scenario } of [
+    { entries: { 1: { STMB_chatId: 'Parent' }, 2: { STMB_chatId: 'Old Branch' } }, scenario: 'book with both child and parent stamps' },
+    { entries: { 1: { STMB_chatId: 'Parent' } }, scenario: 'book with only parent stamps' },
+    { entries: {}, scenario: 'empty book' },
+    { entries: { 1: { STMB_chatId: 'Old Branch' } }, parentUnavailable: true, scenario: 'child-stamped book when the parent cannot be read' },
+]) {
+    test(`copies a newly selected ${scenario}`, async () => {
+        const parentMetadata = { STMemoryBooks: { manualLorebook: 'Parent Book' } };
+        const newBook = { entries };
+        const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+        let failRead = false;
+        let parentReads = 0;
+        const harness = createHarness({
+            manualMode: true,
+            parentMetadata,
+            worlds: {
+                'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } },
+                'New Manual Book': newBook,
+            },
+            loadChatMetadata: async () => {
+                parentReads++;
+                if (failRead) throw new Error('Parent chat temporarily unavailable');
+                return structuredClone(parentMetadata);
+            },
+        });
+        harness.switchChat('Old Branch', metadata);
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, 'skipped');
+
+        metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+        failRead = parentUnavailable;
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book Branch 1');
+        assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
+        assert.deepEqual(harness.books.get('New Manual Book'), newBook);
+        assert.equal(harness.childReadyCount, 1);
+        assert.equal(parentReads, parentUnavailable ? 2 : 1);
+    });
+}
+
+for (const { receiptChatId, completed, scenario } of [
+    { receiptChatId: 'Old Branch', completed: false, scenario: 'an interrupted rollback for this branch' },
+    { receiptChatId: 'Different Branch', completed: false, scenario: 'a receipt from a different branch' },
+    { receiptChatId: 'Old Branch', completed: true, scenario: 'a receipt after rollback was completed' },
+]) {
+    test(`checks pending unhide recovery for ${scenario}`, async () => {
+        const resumesRollback = receiptChatId === 'Old Branch' && !completed;
+        const receiptKey = 'STMB_pendingChildRollbackUnhide';
+        const receipt = { version: 1, chatId: receiptChatId, ranges: [{ start: 1, end: 2 }] };
+        const original = { entries: { 1: { STMB_chatId: 'Old Branch' } }, [receiptKey]: receipt };
+        const metadata = { world_info: 'Own Book', main_chat: 'Parent' };
+        if (completed) {
+            metadata.STMemoryBooks = { autoRollbackForChild: { version: 1, status: 'completed', childChatId: 'Old Branch' } };
+        }
+        const harness = createHarness({
+            parentMetadata: { world_info: 'Parent Book' },
+            worlds: { 'Own Book': original },
+            messageCount: 10,
+        });
+        harness.switchChat('Old Branch', metadata);
+        await harness.controller.handleChatChanged('Old Branch');
+
+        assert.deepEqual(harness.books.get('Own Book'), original);
+        assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), resumesRollback);
+        assert.equal(harness.childReadyCount, resumesRollback ? 1 : 0);
+        if (resumesRollback) assert.deepEqual(harness.books.get('Own Book Branch 1')[receiptKey], receipt);
+        if (completed) assert.equal(harness.notifications.some(({ level }) => level === 'warning'), false);
+    });
+}
 
 test('keeps a new manual selection made while checking the parent', async () => {
     const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
