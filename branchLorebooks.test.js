@@ -227,6 +227,7 @@ function createHarness({
     loadWorldInfo = null,
     loadChatMetadata = async chatId => chatId === 'Parent' ? structuredClone(parentMetadata) : null,
     updateWorldInfoList = null,
+    saveMetadata = null,
 }) {
     let state = {
         chatId: 'Parent',
@@ -267,7 +268,10 @@ function createHarness({
             : undefined,
         getLockedLorebookName: () => lockedLorebookName,
         getLockedCharacterBindingKeys: () => lockedCharacterBindingKeys,
-        saveMetadata: async () => { metadataSaveCount++; },
+        saveMetadata: async () => {
+            metadataSaveCount++;
+            await saveMetadata?.(state, metadataSaveCount);
+        },
         afterChildReady: async () => { childReadyCount++; },
         translate: fallback => fallback,
         notify: (level, message, options) => {
@@ -977,31 +981,123 @@ test('does not copy or restore bindings after switching chats during the parent 
     assert.equal(harness.childReadyCount, 0);
 });
 
-test('rebinds an owned book from retry bindings before skipping', async () => {
-    let failNextLoad = true;
-    const harness = createHarness({
-        parentMetadata: { world_info: 'Parent Book' },
-        worlds: {
-            'Own Book': { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch', content: 'Own past' } } },
-        },
-        loadWorldInfo: async (name, state, books) => {
-            if (failNextLoad) {
-                failNextLoad = false;
-                return null;
-            }
-            return books.get(name) || null;
-        },
+for (const stage of ['resolving the first book', 'checking the parent', 'refreshing copies', 'loading a missing book']) {
+    test(`keeps a new manual selection made while ${stage} on the first branch open`, async () => {
+        const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+        const original = { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch' } } };
+        const parentBook = stage === 'refreshing copies' ? 'Own Book' : 'Parent Book';
+        const harness = createHarness({
+            manualMode: true,
+            parentMetadata: { STMemoryBooks: { manualLorebook: parentBook } },
+            worlds: { 'Own Book': original, 'New Manual Book': { entries: {} } },
+            getEffectiveLorebookName: async () => {
+                if (stage === 'resolving the first book') metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+                return 'Own Book';
+            },
+            loadChatMetadata: async () => {
+                if (stage === 'checking the parent') metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+                return { STMemoryBooks: { manualLorebook: parentBook } };
+            },
+            loadWorldInfo: async (name, _state, books) => {
+                if (stage === 'loading a missing book') {
+                    metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+                    throw new Error('The original book is unavailable');
+                }
+                return books.get(name);
+            },
+            updateWorldInfoList: async () => {
+                if (stage === 'refreshing copies') metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+            },
+        });
+        harness.switchChat('Old Branch', metadata);
+
+        await harness.controller.handleChatChanged('Old Branch');
+
+        assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book');
+        assert.equal(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY], undefined);
+        assert.deepEqual(harness.books.get('Own Book'), original);
+        assert.equal(harness.metadataSaveCount, 0);
+        assert.equal(harness.childReadyCount, 0);
+        assert.equal(harness.books.has('Own Book Branch 1'), stage === 'refreshing copies');
     });
-    harness.switchChat('Old Branch', { world_info: 'Own Book', main_chat: 'Parent' });
+}
 
-    await harness.controller.handleChatChanged('Old Branch');
-    assert.equal(harness.state.metadata.world_info, undefined);
-    assert.equal(harness.state.metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, 'failed');
+for (const changedSelection of [false, true]) {
+    const behavior = changedSelection ? 'preserves a newer selection' : 'records retry bindings';
+    test(`a failed initial skip save ${behavior}`, async () => {
+        const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+        const harness = createHarness({
+            manualMode: true,
+            parentMetadata: { STMemoryBooks: { manualLorebook: 'Parent Book' } },
+            worlds: { 'Own Book': { entries: { 1: { STMB_chatId: 'Old Branch' } } }, 'New Manual Book': { entries: {} } },
+            saveMetadata: async (_state, count) => {
+                if (count !== 1) return;
+                if (changedSelection) metadata.STMemoryBooks.manualLorebook = 'New Manual Book';
+                throw new Error('Could not save the ownership skip');
+            },
+        });
+        harness.switchChat('Old Branch', metadata);
 
-    await harness.controller.handleChatChanged('Old Branch');
-    assert.equal(harness.state.metadata.world_info, 'Own Book');
-    assert.equal(harness.books.has('Own Book Branch 1'), false);
-    const marker = harness.state.metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY];
-    assert.equal(marker.status, 'skipped');
-    assert.equal(marker.reason, 'already-owned');
-});
+        await harness.controller.handleChatChanged('Old Branch');
+
+        const marker = metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY];
+        if (changedSelection) {
+            assert.equal(metadata.STMemoryBooks.manualLorebook, 'New Manual Book');
+            assert.equal(marker.status, 'skipped');
+            assert.equal(harness.metadataSaveCount, 1);
+        } else {
+            assert.equal(metadata.STMemoryBooks.manualLorebook, undefined);
+            assert.equal(marker.status, 'failed');
+            assert.equal(marker.retryBindings.primary, 'Own Book');
+            assert.equal(harness.metadataSaveCount, 2);
+        }
+        assert.equal(harness.books.size, 2);
+        assert.equal(harness.childReadyCount, 0);
+    });
+}
+
+for (const selectedDuringRetry of [false, true]) {
+    const scenario = selectedDuringRetry ? 'preserves a new selection' : 'restores the cleared owned book';
+    test(`retrying a branch copy ${scenario}`, async () => {
+        let failNextLoad = true;
+        const metadata = { world_info: 'Own Book', main_chat: 'Parent' };
+        const harness = createHarness({
+            parentMetadata: { world_info: 'Parent Book' },
+            worlds: {
+                'Own Book': { entries: { 1: { uid: 1, STMB_chatId: 'Old Branch', content: 'Own past' } } },
+                'New Book': { entries: {} },
+            },
+            loadChatMetadata: async () => {
+                if (selectedDuringRetry) metadata.world_info = 'New Book';
+                return { world_info: 'Parent Book' };
+            },
+            loadWorldInfo: async (name, state, books) => {
+                if (failNextLoad) {
+                    failNextLoad = false;
+                    return null;
+                }
+                return books.get(name) || null;
+            },
+        });
+        harness.switchChat('Old Branch', metadata);
+
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(harness.state.metadata.world_info, undefined);
+        assert.equal(harness.state.metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, 'failed');
+
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(harness.books.has('Own Book Branch 1'), false);
+        const marker = metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY];
+        if (selectedDuringRetry) {
+            assert.equal(metadata.world_info, 'New Book');
+            assert.equal(marker.status, 'failed');
+            assert.equal(harness.metadataSaveCount, 1);
+        } else {
+            assert.equal(metadata.world_info, 'Own Book');
+            assert.equal(marker.status, 'skipped');
+            assert.equal(marker.reason, 'already-owned');
+            assert.equal(harness.metadataSaveCount, 2);
+        }
+        assert.equal(harness.childReadyCount, 0);
+    });
+}
