@@ -259,6 +259,7 @@ function createHarness({
     autoRollback = true,
     initialize = true,
     accessBranchRetryInTab = null,
+    refreshMemoryCounts = null,
     getChatKey = null,
 }) {
     let state = {
@@ -278,6 +279,7 @@ function createHarness({
         getCurrentChatId: () => state.chatId,
         getChatKey: () => getChatKey?.(state),
         accessBranchRetryInTab,
+        refreshMemoryCounts,
         getChatMessages: () => state.messages,
         getMessageCount: () => messageCount,
         getChatMetadata: () => state.metadata,
@@ -757,6 +759,43 @@ test('rechecks a previously owned book after its parent wrote there and then swi
     assert.equal(harness.books.get(child.world_info).entries[2].content, 'Parent wrote here');
     assert.equal(harness.childReadyCount, 1);
 });
+
+for (const mode of ['first open', 'initialization retry', 'unconfirmed marker', 'deleted companion']) {
+    test(`confirmed missing manual book on ${mode} checks the primary and refreshes only a changed startup binding`, async () => {
+        const owned = { entries: { 1: { STMB_chatId: 'Old Branch' } } };
+        const missing = createBranchStorageFixture({ storedBook: { entries: {} }, bookListing: ['New Book'] });
+        const secondary = mode === 'deleted companion';
+        const startup = mode !== 'first open';
+        const markers = { manualLorebook: secondary ? 'New Book' : 'Deleted Book' };
+        if (secondary) markers.manualCharacterLorebooks = { alice: 'Deleted Book' };
+        let prompts = 0;
+        const counts = [];
+        const harness = createHarness({
+            manualMode: true, isGroup: true, parentMetadata: {}, initialize: !startup,
+            worlds: { 'Deleted Book': owned, 'New Book': owned },
+            loadWorldInfo: (name, _state, books) => name === 'Deleted Book' ? missing.readBranchSourceBook(name) : books.get(name),
+            getEffectiveLorebookName: (state, options) => {
+                if (!options?.missingLorebook) return state.metadata.STMemoryBooks.manualLorebook;
+                assert.deepEqual(options, { deferSelection: true, missingLorebook: 'Deleted Book' });
+                prompts++;
+                return 'New Book';
+            },
+            saveMetadata: () => mode !== 'unconfirmed marker',
+            accessBranchRetryInTab: action => startup && action === 'match',
+            refreshMemoryCounts: () => counts.push(markers.manualLorebook),
+        });
+        harness.switchChat('Old Branch', { main_chat: 'Parent', STMemoryBooks: markers }, true);
+        if (startup) await harness.controller.initialize();
+        else await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(prompts, secondary ? 0 : 1);
+        assert.equal(markers.manualLorebook, 'New Book');
+        assert.equal(harness.metadataSaveCount, secondary ? 0 : 1);
+        assert.deepEqual(counts, startup && !secondary ? ['New Book'] : []);
+        assert.equal(markers[BRANCH_LOREBOOK_METADATA_KEY]?.reason,
+            secondary || mode === 'unconfirmed marker' ? undefined : 'already-owned');
+        assert.equal(harness.childReadyCount, 0);
+    });
+}
 
 test('a deleted checked manual book offers a replacement without saving a cancelled or stale choice', async () => {
     const owned = { entries: { 1: { STMB_chatId: 'Old Branch' } } };

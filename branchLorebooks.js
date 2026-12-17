@@ -855,7 +855,7 @@ export function createBranchLorebookController(dependencies) {
                 }
                 if (!stillSameSelection()) return;
                 // Only a confirmed missing manual primary merits opening the picker.
-                if (selectedBindings && live.manualModeEnabled && !live.lockedLorebookName
+                if (!missingPrimary && live.manualModeEnabled && !live.lockedLorebookName
                     && error?.code === 'STMB_BRANCH_SOURCE_MISSING' && error.bookName === bindings.primary) {
                     return error.bookName;
                 }
@@ -903,7 +903,20 @@ export function createBranchLorebookController(dependencies) {
             previousSnapshot = capture();
             // The host may have loaded the chat before registering CHAT_CHANGED.
             if (previousSnapshot.mainChat && canRetryBranch(previousSnapshot)) {
-                return controller.handleChatChanged(previousSnapshot.chatId).catch(error => {
+                const initial = previousSnapshot;
+                const metadata = deps.getChatMetadata?.();
+                return controller.handleChatChanged(initial.chatId).then(async result => {
+                    // An early count refresh can finish while the picker is open.
+                    // A verified copy and normal CHAT_CHANGED already refresh their counts.
+                    if (isActiveChat(initial) && deps.getChatMetadata?.() === metadata) {
+                        const current = captureBranchSelection();
+                        const books = snapshot => JSON.stringify(resolveActiveLorebookBindings(snapshot)?.sourceNames);
+                        if (!getVerifiedCopyNames(current) && books(initial) !== books(current)) {
+                            await deps.refreshMemoryCounts?.();
+                        }
+                    }
+                    return result;
+                }).catch(error => {
                     deps.logger?.error?.('STMemoryBooks: Could not resume deferred branch copying:', error);
                 });
             }
@@ -942,17 +955,17 @@ export function createBranchLorebookController(dependencies) {
                 ));
                 return false;
             }
+            let missingPrimary;
             if (autoRollbackChild && checkedOwnership) {
                 const selectedBindings = resolveActiveLorebookBindings(current);
-                const missingPrimary = selectedBindings && await processBranch(previous || current, current, { selectedBindings });
-                if (missingPrimary && isActiveChat(current) && deps.getChatMetadata?.() === metadata
-                    && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current)) {
-                    await processBranch(previous || current, current, { missingPrimary });
-                }
-            } else if (autoRollbackChild && !alreadyCopied && !alreadySkipped) {
-                await processBranch(previous || current, current);
-            } else if (!alreadySkipped && (retryBranch || shouldCopyForChatChange(previous, current))) {
-                await processBranch(previous || current, current);
+                if (selectedBindings) missingPrimary = await processBranch(previous || current, current, { selectedBindings });
+            } else if (!alreadySkipped && ((autoRollbackChild && !alreadyCopied)
+                || retryBranch || shouldCopyForChatChange(previous, current))) {
+                missingPrimary = await processBranch(previous || current, current);
+            }
+            if (missingPrimary && isActiveChat(current) && deps.getChatMetadata?.() === metadata
+                && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current)) {
+                await processBranch(previous || current, current, { missingPrimary });
             }
             const refreshed = capture();
             if (autoRollbackChild && refreshed.chatId === current.chatId) {
