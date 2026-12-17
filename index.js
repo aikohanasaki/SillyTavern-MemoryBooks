@@ -684,6 +684,78 @@ const defaultSettings = {
   migrationVersion: 4,
 };
 
+async function readBranchStorageJson(url, body = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROGRESS_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: "POST", headers: getRequestHeaders(), cache: "no-cache",
+      body: JSON.stringify(body), signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`Branch storage read failed: ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function isLegacyBranchGroup(group) {
+  return !!group && (Object.hasOwn(group, "chat_metadata") || Object.hasOwn(group, "past_metadata"));
+}
+
+function getCurrentBranchGroup(ref = getCurrentStmbChatRef()) {
+  const groups = getContext()?.groups;
+  return ref.type === "group" && Array.isArray(groups)
+    ? groups.find(group => String(group?.id) === ref.groupId)
+    : null;
+}
+
+async function loadStoredBranchChatMetadata(chatId) {
+  const ref = getCurrentStmbChatRef();
+  if (ref.type === "group") {
+    // 1.14.0 keeps group chat metadata in the group file. Newer hosts
+    // store it in the chat header after migrating the group file.
+    const groups = await readBranchStorageJson("/api/groups/all");
+    const group = Array.isArray(groups) && groups.find(item => String(item?.id) === ref.groupId);
+    if (!group) return null;
+    if (isLegacyBranchGroup(group)) return getGroupChatMetadata(groups, ref.groupId, chatId);
+  } else if (!ref.avatarUrl) {
+    return null;
+  }
+  const records = await readStoredChat({ ...ref, fileName: chatId, chatId });
+  return Array.isArray(records) ? records[0]?.chat_metadata : null;
+}
+
+function canSaveBranchBindings(parentChatId, parentMetadata) {
+  const ref = getCurrentStmbChatRef();
+  if (ref.type !== "group") return true;
+  const group = getCurrentBranchGroup(ref);
+  if (!group) return false;
+  if (!isLegacyBranchGroup(group)) return true;
+  const localParent = getGroupChatMetadata([group], ref.groupId, parentChatId);
+  return !!localParent && !!parentMetadata
+    && fingerprintRegenerationValue(localParent) === fingerprintRegenerationValue(parentMetadata);
+}
+
+async function reloadBranchSourceBook(name, original) {
+  const stored = await readBranchStorageJson("/api/worldinfo/get", { name });
+  // The host also returns empty entries for a missing book.
+  // A previously nonempty book coming back empty is unconfirmed.
+  const entries = stored?.entries;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)
+    || (Object.keys(original?.entries || {}).length > 0 && Object.keys(entries).length === 0)) {
+    throw new Error(`Could not confirm the source Memory Book "${name}" in storage.`);
+  }
+  const cached = worldInfoCache.get(name);
+  if (cached) {
+    const current = fingerprintRegenerationValue(cached);
+    if (current !== fingerprintRegenerationValue(original) && current !== fingerprintRegenerationValue(stored)) {
+      throw new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
+    }
+  }
+  return stored;
+}
+
 function getBranchLorebookController() {
   if (branchLorebookController) return branchLorebookController;
 
@@ -694,16 +766,9 @@ function getBranchLorebookController() {
     getMessageCount: () => chat?.length || 0,
     getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
-    loadChatMetadata: async parentChatId => {
-      const ref = getCurrentStmbChatRef();
-      if (ref.type === "group") {
-        const metadata = getGroupChatMetadata(getContext()?.groups, ref.groupId, parentChatId);
-        if (metadata) return metadata;
-      }
-      if (ref.type !== "group" && !ref.avatarUrl) return null;
-      const records = await readStoredChat({ ...ref, fileName: parentChatId, chatId: parentChatId });
-      return Array.isArray(records) ? records[0]?.chat_metadata : null;
-    },
+    loadChatMetadata: loadStoredBranchChatMetadata,
+    canSaveBranchBindings,
+    requiresFreshParentForSave: () => isLegacyBranchGroup(getCurrentBranchGroup()),
     getSettings: initializeSettings,
     isGroupChat: () => !!getCurrentMemoryBooksContext()?.isGroupChat,
     isNarratorMode: () => !!getCurrentMemoryBooksContext()?.isNarratorMode,
@@ -714,6 +779,7 @@ function getBranchLorebookController() {
     ),
     getWorldNames: () => world_names || [],
     loadWorldInfo,
+    reloadWorldInfo: reloadBranchSourceBook,
     saveWorldInfo,
     updateWorldInfoList,
     saveMetadata,
