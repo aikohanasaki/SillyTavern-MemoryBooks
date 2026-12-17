@@ -767,18 +767,43 @@ test('a verified deletion followed by disabled branch copying warns that recover
     assert.deepEqual(state.commands, []);
 });
 
-test('refuses the first save when the parent rebinds during the final stored read', async () => {
+test('the last remote read before a forward or cleanup save checks the target book', async () => {
+    const state = harness();
+    let lastRead = '';
+    const readsAtSave = [];
+    state.beforeParentCheck = () => { lastRead = 'parent'; };
+    state.beforeStoredRead = name => { lastRead = name; };
+    state.beforeBookWrite = name => { readsAtSave.push([name, lastRead]); };
+    await state.run();
+    assert.deepEqual(readsAtSave, [['book', 'book'], ['book', 'book']]);
+});
+
+test('a parent rebind during the final host read stops follow-up writes and message changes', async () => {
     const state = harness();
     const original = structuredClone(state.disk);
+    state.updateCheckpoint = true;
+    let rebound = false;
     state.beforeStoredRead = async () => {
-        if (state.parentChecks.length !== 2) return;
+        if (state.parentChecks.length !== 2 || rebound) return;
         await Promise.resolve();
         state.parentNames = ['book'];
+        rebound = true;
     };
     await state.run();
-    assert.deepEqual(state.writtenBooks, []);
-    assert.deepEqual(state.disk, original);
-    assert.deepEqual(state.warnings, [isolationWarning]);
+    assert.equal(rebound, true);
+    // The host accepts an unconditional save. A rebind after the last parent
+    // response cannot cancel that write. Never compensate into a shared book.
+    if (state.writtenBooks.length === 0) {
+        assert.deepEqual(state.disk, original);
+        assert.deepEqual(state.warnings, [isolationWarning]);
+    } else {
+        assert.deepEqual(state.writtenBooks, ['book']);
+        assert.ok(state.disk[receiptKey]);
+        assert.deepEqual(state.warnings, [interruptedWarning]);
+    }
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
 });
 
 for (const when of ['before canonical save', 'as canonical save commits']) {

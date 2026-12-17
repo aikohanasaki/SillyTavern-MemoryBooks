@@ -13062,15 +13062,14 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
     };
     childRollback.assertIsolation();
     if (!(await checkStored())) return false;
-    await childRollback.assertParentIsolation();
-    // Catch a book edit during the first parent lookup, then catch a rebind
-    // during the reads below. The host does not provide a conditional save.
-    if (!(await checkStored())) return false;
     for (const dependent of dependents) {
       await verifyStoredChildRollbackBook(dependent.name, dependent.writtenFingerprint);
       childRollback.assertIsolation();
     }
     await childRollback.assertParentIsolation();
+    // The parent lookup can overlap an edit to this book. Keep its final
+    // storage read next to the save, with only local checks in between.
+    if (!(await checkStored())) return false;
     assertChildRollbackCache(name, fingerprint, ...(restoring ? [restoring.originalFingerprint] : []));
     for (const dependent of dependents) {
       assertChildRollbackCache(dependent.name, dependent.writtenFingerprint);
@@ -13084,7 +13083,9 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
     await saveWorldInfo(attempt.name, attempt.output, true);
     await verifyStoredChildRollbackBook(attempt.name, attempt.writtenFingerprint);
     attempt.confirmed = true;
-    childRollback.assertIsolation();
+    // The host cannot condition the save on the parent's binding. If that
+    // changed during the write, stop before any more writes or recovery.
+    await childRollback.assertParentIsolation();
   };
   const repairOwnCache = (attempt, stored) => {
     // SillyTavern's StructuredCloneMap clones on get. Check the assignment
