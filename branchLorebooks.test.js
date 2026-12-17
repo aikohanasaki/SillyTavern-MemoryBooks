@@ -800,9 +800,11 @@ test('a deleted checked manual book offers a replacement without saving a cancel
     assert.equal(harness.metadataSaveCount, 1);
 
     child.STMemoryBooks.manualLorebook = 'Own Book';
+    child.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].parentChatId = 'Former Parent';
     choice = 'accept';
     await reopen();
     assert.equal(child.STMemoryBooks.manualLorebook, 'New Book');
+    assert.equal(child.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].parentChatId, 'Parent');
     assert.deepEqual(harness.storedChildren.get('Old Branch'), child);
     await reopen();
     assert.equal(prompts, 3);

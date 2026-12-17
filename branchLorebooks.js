@@ -601,7 +601,7 @@ export function createBranchLorebookController(dependencies) {
         const chatKey = deps.getChatKey?.() || current.chatId;
         processingBranches.add(metadata);
         branchRetries.delete(chatKey);
-        const parentChatId = selectedBindings ? current.mainChat : String(
+        const parentChatId = (selectedBindings || missingPrimary) ? current.mainChat : String(
             (current.branchMarker?.branchChatId === current.chatId
                 ? current.branchMarker.parentChatId
                 : current.mainChat === previous.chatId ? previous.chatId : current.mainChat) ||
