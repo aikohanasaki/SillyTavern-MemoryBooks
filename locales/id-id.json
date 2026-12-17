@@ -348,6 +348,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Salinan Buku Memori “{{name}}” tidak dibuat.",
   "STMemoryBooks_BranchCopyWorking": "Sedang menyalin Buku Memori cabang. Jangan beralih obrolan hingga proses ini selesai.",
   "STMemoryBooks_BranchCopyChatChanged": "Penyalinan Buku Memori cabang dihentikan karena obrolan aktif berubah.",
+  "STMemoryBooks_BranchCopySourceConflict": "Penyalinan cabang dijeda karena Buku Memori di tab ini berbeda dari versi yang telah disimpan. Salin perubahan yang belum disimpan ke tempat yang aman sebelum memuat ulang halaman ini, lalu coba lagi.",
   "STMemoryBooks_LorebookNameTemplate": "Templat Nama Buku Latar:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Templat untuk nama buku latar yang dibuat secara otomatis. Mendukung placeholder {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

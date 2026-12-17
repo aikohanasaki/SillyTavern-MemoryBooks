@@ -400,6 +400,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "A cópia do Livro de Memória “{{name}}” não foi criada.",
   "STMemoryBooks_BranchCopyWorking": "Copiando os Livros de Memória da ramificação. Não mude de chat até que o processo termine.",
   "STMemoryBooks_BranchCopyChatChanged": "A cópia dos Livros de Memória da ramificação foi interrompida porque o chat ativo mudou.",
+  "STMemoryBooks_BranchCopySourceConflict": "A cópia da ramificação foi pausada porque o Livro de Memória desta aba difere da versão salva. Copie as alterações não salvas para um local seguro antes de recarregar esta página e tente novamente.",
   "STMemoryBooks_LorebookNameTemplate": "Modelo de Nome do Lorebook:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Modelo para nomes de lorebooks criados automaticamente. Aceita os placeholders {{char}}, {{user}} e {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

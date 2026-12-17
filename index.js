@@ -743,12 +743,20 @@ function getComparableLegacyGroup(group) {
   record.disabled_members ??= [];
   record.past_metadata ??= {};
   record.chat_metadata ??= {};
-  // getSceneMarkers fills in null defaults on a shared nested object.
+  // The scene and manual-group readers fill in defaults on a shared nested object.
   const markers = record.chat_metadata.STMemoryBooks;
   if (markers && typeof markers === "object" && !Array.isArray(markers)) {
+    const memberBindings = markers.manualCharacterLorebooks;
     record.chat_metadata = {
       ...record.chat_metadata,
-      STMemoryBooks: { sceneStart: null, sceneEnd: null, ...markers },
+      STMemoryBooks: {
+        sceneStart: null,
+        sceneEnd: null,
+        ...markers,
+        manualCharacterLorebooks: memberBindings && typeof memberBindings === "object" && !Array.isArray(memberBindings)
+          ? memberBindings
+          : {},
+      },
     };
   }
   return record;
@@ -799,7 +807,6 @@ function getBranchLorebookController() {
     getChatKey: getStmbChatKey,
     getChatMessages: () => chat,
     getMessageCount: () => chat?.length || 0,
-    getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
     loadChatRecord: loadStoredBranchChatRecord,
     canSaveBranchBindings,

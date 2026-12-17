@@ -348,6 +348,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "未能创建记忆书副本“{{name}}”。",
   "STMemoryBooks_BranchCopyWorking": "正在复制分支记忆书。完成之前请勿切换聊天。",
   "STMemoryBooks_BranchCopyChatChanged": "由于当前聊天已切换，分支记忆书复制已停止。",
+  "STMemoryBooks_BranchCopySourceConflict": "此标签页中的记忆书与已保存的版本不一致，已暂停分支复制。请先将未保存的修改复制到安全的地方，再重新加载此页面并重试。",
   "STMemoryBooks_LorebookNameTemplate": "故事书名称模板:",
   "STMemoryBooks_LorebookNameTemplateDesc": "自动创建的故事书名称模板。支持 {{char}}, {{user}}, {{chat}} 占位符。",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

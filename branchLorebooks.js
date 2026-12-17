@@ -441,7 +441,6 @@ export function createBranchLorebookController(dependencies) {
         return {
             ...captureBranchSelection(chatIdOverride),
             knownBranchNames: collectKnownBranchNames(deps.getChatMessages?.()),
-            activeLorebookNames: Array.from(deps.getActiveLorebookNames?.() || []),
         };
     }
 
@@ -502,10 +501,13 @@ export function createBranchLorebookController(dependencies) {
 
     function warnUnconfirmedBranchSave(error) {
         deps.logger?.warn?.('STMemoryBooks: Could not confirm the branch Memory Book update:', error);
-        notify('warning', translate(
-            'Failed to save settings. Please try again.',
-            'STMemoryBooks_FailedToSaveSettings',
-        ));
+        const message = error?.code === 'STMB_BRANCH_SOURCE_CONFLICT'
+            ? translate(
+                'Branch copying paused because this tab’s Memory Book differs from the saved version. Copy any unsaved edits somewhere safe before reloading this page, then try again.',
+                'STMemoryBooks_BranchCopySourceConflict',
+            )
+            : translate('Failed to save settings. Please try again.', 'STMemoryBooks_FailedToSaveSettings');
+        notify('warning', message);
     }
 
     async function saveOwnedSkip(metadata, current, marker, bindings, selection) {

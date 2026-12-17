@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Копия Книги Памяти «{{name}}» не создана.",
   "STMemoryBooks_BranchCopyWorking": "Книги Памяти для ветки копируются. Не переключайте чат до завершения операции.",
   "STMemoryBooks_BranchCopyChatChanged": "Копирование Книг Памяти для ветки остановлено, поскольку активный чат изменился.",
+  "STMemoryBooks_BranchCopySourceConflict": "Копирование ветки приостановлено, так как Книга Памяти в этой вкладке отличается от сохранённой версии. Скопируйте несохранённые изменения в надёжное место, затем перезагрузите страницу и повторите попытку.",
   "STMemoryBooks_LorebookNameTemplate": "Шаблон имени Лорбука:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Шаблон для автоматически создаваемых имен лорбуков. Поддерживает плейсхолдеры {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

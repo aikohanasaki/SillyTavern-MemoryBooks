@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "No se creó la copia del Libro de Memoria «{{name}}».",
   "STMemoryBooks_BranchCopyWorking": "Copiando los Libros de Memoria de la rama. No cambies de chat hasta que finalice el proceso.",
   "STMemoryBooks_BranchCopyChatChanged": "La copia de los Libros de Memoria de la rama se detuvo porque cambió el chat activo.",
+  "STMemoryBooks_BranchCopySourceConflict": "Se ha pausado la copia de la rama porque el Libro de Memoria de esta pestaña difiere de la versión guardada. Copia cualquier cambio sin guardar en un lugar seguro antes de recargar la página y vuelve a intentarlo.",
   "STMemoryBooks_LorebookNameTemplate": "Plantilla de Nombre de Lorebook:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Plantilla para nombres de lorebooks creados automáticamente. Admite los marcadores de posición {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

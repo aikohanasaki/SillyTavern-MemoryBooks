@@ -18,6 +18,7 @@ import {
     resolveActiveLorebookBindings,
     shouldCopyForChatChange,
 } from './branchLorebooks.js';
+import { resolveManualGroupCharacterBindings, resolveManualLorebookForCharacter } from './characterMemoryBookLocks.js';
 import { fingerprintRegenerationValue } from './memoryRegeneration.js';
 
 function snapshot(overrides = {}) {
@@ -1565,26 +1566,72 @@ test('checks the active chat, its saved backup and all other legacy group fields
     assert.equal(fixture.canSaveBranchBindings(record), false);
 });
 
-test('legacy group checks tolerate the default scene markers added by a shallow chat metadata read', async () => {
+test('legacy group checks tolerate defaults from the active-book reader and manual picker', async () => {
     const stored = {
         id: 4, chat_id: 10, chats: [10, 'Parent'], chat_metadata: { STMemoryBooks: {} },
         past_metadata: { Parent: { world_info: 'Parent Book' } },
     };
     const local = { ...structuredClone(stored), id: '4', chat_id: '10', chats: ['10', 'Parent'], disabled_members: [] };
     const chatMetadata = { ...local.chat_metadata };
+    const settings = { moduleSettings: { manualModeEnabled: true } };
+    const index = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
     const scene = readFileSync(new URL('./sceneManager.js', import.meta.url), 'utf8');
-    const start = scene.indexOf('function getSceneMarkers(');
-    const readMarkers = runInNewContext(scene.slice(start, scene.indexOf('\n}', start) + 2) + '\ngetSceneMarkers;', {
-        getContext: () => ({ chatMetadata }), currentSceneState: { start: null, end: null },
-    });
-    readMarkers();
+    const utils = readFileSync(new URL('./utils.js', import.meta.url), 'utf8');
+    const declaration = (source, signature) => {
+        const start = source.indexOf(`${signature}(`);
+        return source.slice(start, source.indexOf('\n}', start) + 2);
+    };
+    let pickerCount = 0;
+    let saveCount = 0;
+    const { getCurrentChatLorebookNames, getEffectiveLorebookName } = runInNewContext(
+        [
+            declaration(scene, 'function getSceneMarkers'),
+            declaration(index, 'function getManualCharacterLorebookBindings'),
+            declaration(index, 'function getValidManualGroupMembers'),
+            declaration(index, 'function createManualGroupLorebookBindingSnapshot'),
+            declaration(index, 'function getCurrentChatLorebookNames'),
+            declaration(utils, 'function getCurrentManualLorebookResolution'),
+            declaration(utils, 'async function getEffectiveLorebookName'),
+            '({ getCurrentChatLorebookNames, getEffectiveLorebookName });',
+        ].join('\n'),
+        {
+            getContext: () => ({ chatMetadata }), currentSceneState: { start: null, end: null },
+            chat_metadata: chatMetadata, METADATA_KEY: 'world_info',
+            getCurrentMemoryBooksContext: () => ({ isGroupChat: true }),
+            getCurrentGroupLorebookMembers: () => [{ key: 'member', characterFilterName: 'Member' }],
+            characters: [], this_chid: null, deepClone: structuredClone,
+            resolveManualGroupCharacterBindings, resolveManualLorebookForCharacter,
+            extension_settings: { STMemoryBooks: settings }, world_names: ['Manual Book'],
+            POPUP_RESULT: { AFFIRMATIVE: 1 }, POPUP_TYPE: { TEXT: 1 },
+            Popup: class {
+                dlg = { querySelector: () => ({ value: 'Manual Book' }) };
+                async show() { pickerCount++; return 1; }
+            },
+            saveMetadataForCurrentContext: () => { saveCount++; },
+        },
+    );
+    assert.deepEqual(Array.from(getCurrentChatLorebookNames(settings)), []);
+    assert.equal(await getEffectiveLorebookName({ deferSelection: true }), 'Manual Book');
+    assert.equal(pickerCount, 1);
+    assert.equal(saveCount, 0);
     const fixture = createBranchStorageFixture({
         localGroups: [local], groupsOnDisk: [stored], chatRef: { type: 'group', groupId: '4', chatId: '10' },
     });
     const record = await fixture.loadStoredBranchChatRecord('Parent');
-    assert.deepEqual(local.chat_metadata.STMemoryBooks, { sceneStart: null, sceneEnd: null });
+    assert.equal(local.chat_metadata.STMemoryBooks.sceneStart, null);
+    assert.equal(local.chat_metadata.STMemoryBooks.sceneEnd, null);
+    assert.equal(Object.keys(local.chat_metadata.STMemoryBooks.manualCharacterLorebooks).length, 0);
     assert.equal(fixture.canSaveBranchBindings(record), true);
     assert.deepEqual(stored.chat_metadata.STMemoryBooks, {});
+
+    stored.chat_metadata.STMemoryBooks.manualCharacterLorebooks = [];
+    assert.equal(fixture.canSaveBranchBindings(record), true);
+    stored.chat_metadata.STMemoryBooks.manualCharacterLorebooks = { member: 'Other Tab Book' };
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+    delete stored.chat_metadata.STMemoryBooks.manualCharacterLorebooks;
+    local.chat_metadata.STMemoryBooks.manualCharacterLorebooks = { member: 'Local Book' };
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+    local.chat_metadata.STMemoryBooks.manualCharacterLorebooks = {};
     stored.chat_metadata.STMemoryBooks.sceneStart = 0;
     assert.equal(fixture.canSaveBranchBindings(record), false);
 });
@@ -1642,11 +1689,44 @@ test('preserves a source with a pre-existing unsaved edit until that edit is sav
     assert.equal(harness.books.size, 1);
     assert.equal(harness.metadataSaveCount, 0);
     assert.equal(harness.childReadyCount, 0);
+    assert.equal(harness.notifications.some(({ level, message }) =>
+        level === 'warning' && /Copy any unsaved edits somewhere safe before reloading this page/.test(message)), true);
+    assert.equal(storedBook.entries[1].content, 'Saved');
+    assert.equal(cachedBook.entries[1].content, 'Pending');
 
     storedBook.entries[1].content = 'Pending';
     await harness.controller.handleChatChanged('Old Branch');
     assert.equal(child.world_info, 'Own Book Branch 1');
     assert.equal(harness.books.get(child.world_info).entries[1].content, 'Pending');
+});
+
+test('an unchanged stale cache defers until a fresh page can read the saved source', async () => {
+    const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved in another tab' } } };
+    const staleBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Older saved version' } } };
+    const child = { main_chat: 'Parent', world_info: 'Own Book' };
+    const openChild = cachedBook => {
+        const fixture = createBranchStorageFixture({ cachedBook, storedBook });
+        const harness = createHarness({
+            parentMetadata: {}, worlds: { 'Own Book': storedBook },
+            loadWorldInfo: fixture.readBranchSourceBook,
+        });
+        harness.switchChat('Old Branch', child);
+        return harness;
+    };
+    const stale = openChild(staleBook);
+    await stale.controller.handleChatChanged('Old Branch');
+    await stale.controller.handleChatChanged('Old Branch');
+    assert.equal(stale.metadataSaveCount, 0);
+    assert.equal(stale.books.size, 1);
+    assert.equal(child.world_info, 'Own Book');
+    assert.equal(stale.notifications.filter(({ level, message }) =>
+        level === 'warning' && /reloading this page/.test(message)).length, 2);
+
+    const refreshed = openChild();
+    await refreshed.controller.handleChatChanged('Old Branch');
+    assert.equal(child.world_info, 'Own Book Branch 1');
+    assert.equal(refreshed.books.get(child.world_info).entries[1].content, 'Saved in another tab');
+    assert.equal(refreshed.metadataSaveCount, 1);
 });
 
 test('the manual picker can leave the choice to the branch controller without saving', async () => {

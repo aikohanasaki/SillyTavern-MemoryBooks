@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "メモリーブックのコピー「{{name}}」は作成されませんでした。",
   "STMemoryBooks_BranchCopyWorking": "ブランチ用メモリーブックをコピーしています。完了するまでチャットを切り替えないでください。",
   "STMemoryBooks_BranchCopyChatChanged": "アクティブなチャットが変更されたため、ブランチ用メモリーブックのコピーを中止しました。",
+  "STMemoryBooks_BranchCopySourceConflict": "このタブのメモリーブックが保存済みの内容と異なるため、ブランチのコピーを一時停止しました。未保存の編集内容を別の場所に控えてから、このページを再読み込みしてもう一度お試しください。",
   "STMemoryBooks_LorebookNameTemplate": "ロアブック名テンプレート:",
   "STMemoryBooks_LorebookNameTemplateDesc": "自動作成されるロアブック名のテンプレート。{{char}}、{{user}}、{{chat}}プレースホルダーをサポートします。",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

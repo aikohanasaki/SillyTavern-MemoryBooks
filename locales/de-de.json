@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Die Memory-Book-Kopie „{{name}}“ wurde nicht erstellt.",
   "STMemoryBooks_BranchCopyWorking": "Memory Books für den Zweig werden kopiert. Bitte wechseln Sie den Chat nicht, bis dieser Vorgang abgeschlossen ist.",
   "STMemoryBooks_BranchCopyChatChanged": "Das Kopieren der Memory Books für den Zweig wurde abgebrochen, weil der aktive Chat gewechselt wurde.",
+  "STMemoryBooks_BranchCopySourceConflict": "Das Kopieren des Zweigs wurde pausiert, weil das Memory Book in diesem Tab von der gespeicherten Version abweicht. Kopieren Sie nicht gespeicherte Änderungen an einen sicheren Ort, bevor Sie diese Seite neu laden. Versuchen Sie es dann erneut.",
   "STMemoryBooks_LorebookNameTemplate": "Lorebook-Namensvorlage:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Vorlage für automatisch erstellte Lorebook-Namen. Unterstützt {{char}}, {{user}}, {{chat}} Platzhalter.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

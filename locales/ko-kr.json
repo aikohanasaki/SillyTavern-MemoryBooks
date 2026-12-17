@@ -348,6 +348,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "메모리 북 복사본 “{{name}}”이 생성되지 않았습니다.",
   "STMemoryBooks_BranchCopyWorking": "브랜치 메모리 북을 복사하고 있습니다. 완료될 때까지 채팅을 전환하지 마세요.",
   "STMemoryBooks_BranchCopyChatChanged": "활성 채팅이 변경되어 브랜치 메모리 북 복사를 중단했습니다.",
+  "STMemoryBooks_BranchCopySourceConflict": "이 탭의 메모리 북이 저장된 버전과 달라 브랜치 복사를 일시 중지했습니다. 저장하지 않은 변경 사항을 안전한 곳에 복사한 뒤 이 페이지를 새로고침하고 다시 시도하세요.",
   "STMemoryBooks_LorebookNameTemplate": "로어북 이름 템플릿:",
   "STMemoryBooks_LorebookNameTemplateDesc": "자동 생성된 로어북 이름의 템플릿입니다. {{char}}, {{user}}, {{chat}} 플레이스홀더를 지원합니다.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",

@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Salinan Buku Memori “{{name}}” tidak dicipta.",
   "STMemoryBooks_BranchCopyWorking": "Sedang menyalin Buku Memori cabang. Jangan tukar sembang sehingga proses ini selesai.",
   "STMemoryBooks_BranchCopyChatChanged": "Penyalinan Buku Memori cabang dihentikan kerana sembang aktif telah berubah.",
+  "STMemoryBooks_BranchCopySourceConflict": "Penyalinan cabang dijeda kerana Buku Memori dalam tab ini berbeza daripada versi yang disimpan. Salin sebarang perubahan yang belum disimpan ke tempat yang selamat sebelum memuat semula halaman ini, kemudian cuba lagi.",
   "STMemoryBooks_LorebookNameTemplate": "Templat Nama Buku Legenda:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Templat untuk nama buku legenda yang dicipta secara automatik. Menyokong pemegang tempat {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
