@@ -13301,7 +13301,10 @@ function warnChildRollbackIsolation(chatKey, writeAttempted = false) {
   childRollbackIsolationWarnings.add(warningKey);
   if (writeAttempted) {
     toastr.warning(
-      "Branch/checkpoint auto-rollback stopped after attempting a save. Recovery may still be pending.",
+      translate(
+        "Branch/checkpoint auto-rollback stopped after attempting a save. Recovery may still be pending.",
+        "STMemoryBooks_AutoRollbackBranchInterrupted",
+      ),
       translate("Memory rollback failed", "STMemoryBooks_AutoRollback_Failed"),
     );
     return;

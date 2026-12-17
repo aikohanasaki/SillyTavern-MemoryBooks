@@ -1524,6 +1524,7 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "브랜치 또는 체크포인트를 열면 유지된 메시지 이후의 메모리를 롤백합니다. 독립적인 Memory Book 사본이 필요합니다."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Memory Book 복사가 꺼져 있어 이 브랜치 또는 체크포인트의 자동 롤백을 건너뛰었습니다."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "활성 Memory Book 전체의 독립 사본을 확인할 수 없어 브랜치/체크포인트 자동 롤백을 건너뛰었습니다."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "저장을 시도한 후 브랜치/체크포인트 자동 롤백이 중단되었습니다. 복구가 아직 완료되지 않았을 수 있습니다."
   ,"STMemoryBooks_AutoRollbackDesc": "삭제된 메시지로 인해 처리된 메모리가 무효화되면 선택한 롤백 작업을 적용합니다. 메모리 또는 통합 삭제는 되돌릴 수 없습니다."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "마지막으로 처리한 메시지 ID 업데이트"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "마지막 메모리 삭제"

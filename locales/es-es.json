@@ -1524,6 +1524,7 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Al abrir una rama o un punto de control, se revierten los recuerdos posteriores a sus mensajes conservados. Se necesitan copias independientes de los Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Se omitió la reversión automática de esta rama o punto de control porque la copia de Memory Books está desactivada."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Se omitió la reversión automática de la rama o el punto de control porque no se pudieron verificar copias independientes de todos los Memory Books activos."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "La reversión automática de la rama o el punto de control se detuvo tras intentar guardar los cambios. Es posible que la recuperación siga pendiente."
   ,"STMemoryBooks_AutoRollbackDesc": "Cuando los mensajes eliminados invaliden Memorias ya procesadas, aplica las acciones de reversión seleccionadas. La eliminación de Memorias o consolidaciones es irreversible."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Actualizar el ID del último mensaje procesado"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Eliminar la última Memoria"

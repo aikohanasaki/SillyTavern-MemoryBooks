@@ -17,7 +17,7 @@ const implementation = [
 ].join('\n');
 const receiptKey = 'STMB_pendingChildRollbackUnhide';
 const isolationWarning = 'STMemoryBooks_AutoRollbackBranchIsolation';
-const interruptedWarning = 'Branch/checkpoint auto-rollback stopped after attempting a save. Recovery may still be pending.';
+const interruptedWarning = 'STMemoryBooks_AutoRollbackBranchInterrupted';
 
 class CloneOnReadCache extends Map {
     get(name) { return structuredClone(super.get(name)); }

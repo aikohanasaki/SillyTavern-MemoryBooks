@@ -1524,6 +1524,7 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "打开分支或检查点时，回滚保留消息之后的 Memory。此功能需要独立的 Memory Book 副本。"
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "由于 Memory Book 复制功能已关闭，已跳过此分支或检查点的自动回滚。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "无法确认所有活动 Memory Book 均有独立副本，已跳过分支/检查点自动回滚。"
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "尝试保存后，分支或检查点的自动回滚已停止。恢复操作可能尚未完成。"
   ,"STMemoryBooks_AutoRollbackDesc": "删除的消息使已处理的记忆失效时，执行所选的回滚操作。删除记忆或整合条目不可撤销。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "更新最后处理的消息 ID"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "删除最后一条记忆"

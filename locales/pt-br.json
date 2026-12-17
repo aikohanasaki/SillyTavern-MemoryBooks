@@ -1521,6 +1521,7 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Ao abrir uma ramificação ou um ponto de controle, as Memories posteriores às mensagens mantidas são revertidas. São necessárias cópias independentes dos Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "A reversão automática desta ramificação ou ponto de controle foi ignorada porque a cópia de Memory Books está desativada."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "A reversão automática da ramificação/ponto de controle foi ignorada porque não foi possível verificar cópias independentes de todos os Memory Books ativos."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "A reversão automática da ramificação ou do ponto de controle foi interrompida após uma tentativa de salvar. A recuperação ainda pode estar pendente."
   ,"STMemoryBooks_AutoRollbackDesc": "Quando mensagens excluídas invalidarem Memórias já processadas, aplique as ações de reversão selecionadas. A exclusão de Memórias ou consolidações é irreversível."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Atualizar o ID da última mensagem processada"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Excluir a última Memória"
