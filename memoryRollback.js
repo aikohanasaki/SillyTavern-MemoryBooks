@@ -89,8 +89,8 @@ export function getDeletedMessageRollbackUnhideRanges(ranges, deletion, currentL
     return merged;
 }
 
-/** Hash only stable chat content/identity, never visibility or attachment data. */
-export async function fingerprintRollbackChatPrefix(messages, end, { childPlan = false, expected } = {}) {
+/** Serialize stable chat identity, excluding visibility and attachment data. */
+export function getRollbackChatPrefixIdentity(messages, end) {
     if (!Number.isInteger(end) || end < 0 || !Array.isArray(messages) || messages.length <= end) return null;
     const identity = messages.slice(0, end + 1).map(message => [
         message?.send_date ?? null,
@@ -100,7 +100,12 @@ export async function fingerprintRollbackChatPrefix(messages, end, { childPlan =
         message?.mes ?? null,
         message?.swipe_id ?? null,
     ]);
-    const value = JSON.stringify(identity);
+    return JSON.stringify(identity);
+}
+
+export async function fingerprintRollbackChatPrefix(messages, end, { childPlan = false, expected } = {}) {
+    const value = getRollbackChatPrefixIdentity(messages, end);
+    if (value === null) return null;
     return childPlan ? digestChildRollbackEvidence(value, expected) : digestRollbackEvidence(value);
 }
 

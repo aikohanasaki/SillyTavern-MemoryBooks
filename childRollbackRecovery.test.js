@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { hasCompletedChildRollback } from './branchLorebooks.js';
 import {
     applyLorebookRollback, collectRollbackMemories, fingerprintChildRollbackBook, fingerprintRollbackChatPrefix,
-    getChildRollbackUnhideRanges, hasRollbackCanonicalEntries, orderLinkedRollbackWrites,
+    getChildRollbackUnhideRanges, getRollbackChatPrefixIdentity, hasRollbackCanonicalEntries, orderLinkedRollbackWrites,
     validateAndExpandLinkedRollbackSelections,
 } from './memoryRollback.js';
 
@@ -107,7 +107,7 @@ function harness({ renderError } = {}) {
             if (state.useRealSelection) return applyLorebookRollback(data, options);
             data.entries = {};
         },
-        fingerprintChildRollbackBook, fingerprintRollbackChatPrefix, hasRollbackCanonicalEntries,
+        fingerprintChildRollbackBook, fingerprintRollbackChatPrefix, getRollbackChatPrefixIdentity, hasRollbackCanonicalEntries,
         getLorebookDataFingerprint: JSON.stringify, getChildRollbackUnhideRanges,
         withStmbWriteLane: async (_identity, task) => {
             firstReadInLane = true;
@@ -160,6 +160,7 @@ function harness({ renderError } = {}) {
         saveWorldInfo,
         executeSlashCommands: async command => {
             state.commands.push(command);
+            await state.afterCommand?.(command);
             if (state.stopAfter === state.commands.length) state.chat = 'other';
             if (state.failCommand) throw new Error('unhide failed');
         },
@@ -1336,4 +1337,161 @@ test('unrecognized child plan evidence cannot be mistaken for a matching digest'
     assert.deepEqual({ book: state.disk, pending: state.extraBooks.zother }, before);
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+test('a same-chat deletion during final book checks stops before changing progress or unhiding', async () => {
+    const state = harness();
+    state.updateCheckpoint = true;
+    let changed = false;
+    state.beforeParentCheck = () => {
+        if (changed || state.writtenBooks.length !== 1) return;
+        changed = true;
+        state.messages.splice(5, 1);
+        state.messages.push({ mes: 'later message' });
+    };
+
+    await state.run();
+
+    assert.equal(changed, true);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.ok(state.disk[receiptKey]);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.equal(state.markers.highestMemoryProcessed, 44);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+test('a same-chat deletion between unhide commands keeps the receipt and blocks further commands', async () => {
+    const state = harness();
+    state.afterCommand = () => {
+        if (state.commands.length !== 1) return;
+        state.messages.splice(5, 1);
+        state.messages.push({ mes: 'later message' });
+    };
+
+    await state.run();
+
+    assert.deepEqual(state.commands, ['/unhide 10-12']);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.ok(state.disk[receiptKey]);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+test('resume rechecks the saved retained prefix after book verification', async () => {
+    const state = harness();
+    state.switchOnSave = true;
+    await state.run();
+    state.switchOnSave = false;
+    state.chat = 'child';
+    state.updateCheckpoint = true;
+    const priorReads = state.storedReads.length;
+    let changed = false;
+    state.beforeStoredRead = () => {
+        if (state.storedReads.length !== priorReads + 2) return;
+        changed = true;
+        state.messages.splice(5, 1);
+        state.messages.push({ mes: 'later message' });
+    };
+
+    await state.run();
+
+    assert.equal(changed, true);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.ok(state.disk[receiptKey]);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
+const completedKey = 'STMB_completedChildRollback';
+
+for (const interruption of ['final parent lookup fails', 'debounced marker is lost']) {
+    test(`${interruption} after cleanup, then recovery finishes only the original completion marker`, async () => {
+        const state = await openInterruptedBooks();
+        let parentFailed = false;
+        if (interruption === 'final parent lookup fails') {
+            let lastCleanupVerified = false;
+            state.beforeParentCheck = () => {
+                if (state.disk[receiptKey] || state.extraBooks.zother[receiptKey] || state.extraBooks.zother.entries[2]) {
+                    return;
+                }
+                if (!lastCleanupVerified) {
+                    lastCleanupVerified = true;
+                    return;
+                }
+                parentFailed = true;
+                state.parentAvailable = false;
+            };
+        }
+
+        await state.run();
+
+        if (interruption === 'final parent lookup fails') {
+            assert.equal(parentFailed, true);
+            assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+        } else {
+            // Simulate reopening from disk after the scheduled marker save was lost.
+            assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+            delete state.metadata.STMemoryBooks.autoRollbackForChild;
+        }
+        assert.equal(state.disk[receiptKey], undefined);
+        assert.equal(state.extraBooks.zother[receiptKey], undefined);
+        assert.equal(state.extraBooks.zother[completedKey].retainedBoundary, 37);
+        appendChildMessages(state);
+        state.extraBooks.zother.entries[3] = inheritedMemory(3, 47, 48);
+        const before = structuredClone(state.extraBooks.zother);
+        const writes = [...state.writtenBooks];
+        const metadataSaves = state.metadataSaves.length;
+        state.cache.clear();
+        state.beforeParentCheck = undefined;
+        state.parentAvailable = true;
+        state.updateCheckpoint = true;
+
+        await state.run();
+        assert.deepEqual(state.writtenBooks, writes);
+        assert.deepEqual(state.extraBooks.zother, before);
+        assert.deepEqual(state.commands, []);
+        assert.equal(state.markers.highestMemoryProcessed, 44);
+        assert.equal(state.metadataSaves.length, metadataSaves + 1);
+        assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+
+        const loads = state.loadRequests.length;
+        await state.run();
+        assert.equal(state.loadRequests.length, loads);
+        assert.equal(state.metadataSaves.length, metadataSaves + 1);
+        assert.deepEqual(state.writtenBooks, writes);
+    });
+}
+
+for (const mismatch of ['parent', 'retained message']) {
+    test(`a completed book record with a mismatched ${mismatch} cannot complete the chat`, async () => {
+        const state = await openInterruptedBooks();
+        await state.run();
+        delete state.metadata.STMemoryBooks.autoRollbackForChild;
+        state.cache.clear();
+        if (mismatch === 'parent') state.metadata.main_chat = 'different parent';
+        else state.messages[2].mes = 'changed';
+        const writes = [...state.writtenBooks];
+
+        await state.run();
+
+        assert.deepEqual(state.writtenBooks, writes);
+        assert.deepEqual(state.commands, []);
+        assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+        assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild, undefined);
+    });
+}
+
+test('a completed book record for a different chat cannot authorize completion from its boundary', async () => {
+    const state = await openInterruptedBooks();
+    await state.run();
+    delete state.metadata.STMemoryBooks.autoRollbackForChild;
+    state.extraBooks.zother[completedKey].chatKey = 'other chat';
+    appendChildMessages(state);
+    state.cache.clear();
+
+    await state.run();
+
+    assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 47);
+    assert.equal(state.extraBooks.zother[completedKey].chatKey, 'other chat');
 });

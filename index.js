@@ -286,6 +286,7 @@ import {
   getDeletedMessageRollbackUnhideRanges,
   fingerprintChildRollbackBook,
   fingerprintRollbackChatPrefix,
+  getRollbackChatPrefixIdentity,
   hasRollbackCanonicalEntries,
   isRollbackBaseMemory,
   createMessageDeletionTracker,
@@ -13041,6 +13042,39 @@ function rollbackBookConflict(name) {
 }
 
 const pendingChildRollbackKey = "STMB_pendingChildRollbackUnhide";
+const completedChildRollbackKey = "STMB_completedChildRollback";
+
+async function verifyChildRollbackChatPrefix(evidence, bookName) {
+  const end = evidence.retainedBoundary - 1;
+  if (end < 0) return null;
+  const identity = getRollbackChatPrefixIdentity(chat, end);
+  if (!evidence.chatPrefix
+    || await fingerprintRollbackChatPrefix(chat, end,
+      { childPlan: true, expected: evidence.chatPrefix }) !== evidence.chatPrefix) {
+    throw rollbackBookConflict(bookName);
+  }
+  return identity;
+}
+
+function assertChildRollbackChatIdentity(boundary, identity, bookName) {
+  if (boundary > 0 && (identity === null || getRollbackChatPrefixIdentity(chat, boundary - 1) !== identity)) {
+    throw rollbackBookConflict(bookName);
+  }
+}
+
+function recordChildRollbackCompletion(chatId, boundary) {
+  const stmbMetadata = chat_metadata.STMemoryBooks && typeof chat_metadata.STMemoryBooks === "object"
+    ? chat_metadata.STMemoryBooks
+    : (chat_metadata.STMemoryBooks = {});
+  stmbMetadata.autoRollbackForChild = {
+    version: 1,
+    childChatId: chatId,
+    retainedBoundary: boundary,
+    status: "completed",
+    completedAt: new Date().toISOString(),
+  };
+  saveMetadataForCurrentContext();
+}
 
 async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
   const records = receipts.filter(receipt => Object.hasOwn(receipt, "rollbackPlan"));
@@ -13052,12 +13086,7 @@ async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
     || records.some(receipt => getLorebookDataFingerprint(receipt.rollbackPlan) !== getLorebookDataFingerprint(plan))) {
     throw rollbackBookConflict(states[0].name);
   }
-  if (plan.retainedBoundary > 0
-    && (!plan.chatPrefix
-      || await fingerprintRollbackChatPrefix(chat, plan.retainedBoundary - 1,
-        { childPlan: true, expected: plan.chatPrefix }) !== plan.chatPrefix)) {
-    throw rollbackBookConflict(states[0].name);
-  }
+  const chatIdentity = await verifyChildRollbackChatPrefix(plan, states[0].name);
 
   const books = new Map(plan.books.filter(book => book && typeof book.name === "string")
     .map(book => [book.name, book]));
@@ -13073,7 +13102,7 @@ async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
     }
     if (fingerprint === expected.after && expected.before !== expected.after) applied.add(state.name);
   }
-  return { plan, books, applied };
+  return { plan, books, applied, chatIdentity };
 }
 
 async function hasStoredChildRollbackBook(name, signal) {
@@ -13541,6 +13570,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
   assertChildIsolation?.();
   if (isChildChatRollback && hasCompletedChildRollback(chat_metadata, chatId)) return;
+  const initialChildChatIdentity = childGuard ? getRollbackChatPrefixIdentity(chat, childBoundary - 1) : null;
   const settings = initializeSettings();
   const options = {
     autoRollbackEnabled: settings.moduleSettings?.autoRollbackEnabled === true,
@@ -13559,8 +13589,8 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     && !options.autoRollbackDeleteLastMemory
     && !options.autoRollbackRestorePreviousSidePrompts) return;
 
-  const markers = getSceneMarkers() || {};
-  const oldCheckpoint = markers.highestMemoryProcessed;
+  let markers = isChildChatRollback ? null : getSceneMarkers() || {};
+  const oldCheckpoint = markers?.highestMemoryProcessed;
   if (!isChildChatRollback && (!Number.isFinite(oldCheckpoint) || deletion.start > oldCheckpoint)) return;
   const idle = await waitForMemoryRollbackIdle(chatKey);
   assertChildIsolation?.();
@@ -13575,14 +13605,41 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     return receipt?.version === 1 && receipt.chatId === chatId;
   }) : [];
   const pendingReceipts = pendingUnhideStates.map(state => state.data[pendingChildRollbackKey]);
+  if (childGuard) {
+    const completedStates = states.filter(state => {
+      const completed = state.data[completedChildRollbackKey];
+      return completed?.chatKey === chatKey && completed.childChatId === chatId;
+    });
+    if (completedStates.length > 0) {
+      const { name, data } = completedStates[0];
+      const completed = data[completedChildRollbackKey];
+      if (completedStates.length !== 1 || pendingReceipts.length > 0
+        || completed.version !== 1 || completed.parentChatId !== childGuard.parentChatId
+        || !Number.isSafeInteger(completed.retainedBoundary) || completed.retainedBoundary < 0
+        || completed.retainedBoundary > childBoundary) {
+        throw rollbackBookConflict(name);
+      }
+      const identity = await verifyChildRollbackChatPrefix(completed, name);
+      await childGuard.assertParentIsolation();
+      assertChildRollbackChatIdentity(completed.retainedBoundary, identity, name);
+      recordChildRollbackCompletion(chatId, completed.retainedBoundary);
+      return;
+    }
+  }
   const resume = childGuard
     ? await readChildRollbackPlan(states, pendingReceipts, childBoundary, childGuard.parentChatId)
     : null;
   assertChildIsolation?.();
   if (childGuard) {
+    markers = getSceneMarkers() || {};
     childBoundary = resume?.plan.retainedBoundary ?? childBoundary;
     deletion = { start: childBoundary, end: Number.MAX_SAFE_INTEGER, count: 0, isTail: true };
   }
+  const retainedChatIdentity = resume ? resume.chatIdentity : initialChildChatIdentity;
+  const assertRetainedChildChat = () => {
+    assertChildIsolation();
+    assertChildRollbackChatIdentity(childBoundary, retainedChatIdentity, copyNames[0]);
+  };
   const affectedPreview = states.flatMap(state => {
     const result = collectRollbackMemories(state.data, {
       chatId,
@@ -13732,6 +13789,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   // A plan travels with each changed book, even if no messages need unhiding.
   // On reopen it permits only the exact before/after content already planned.
   if (childGuard && (resume || changedStates.length > 0)) {
+    assertRetainedChildChat();
     const rollbackPlan = resume?.plan ?? {
       retainedBoundary: childBoundary,
       parentChatId: childGuard.parentChatId,
@@ -13754,7 +13812,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
         }
       }
     }
-    assertChildIsolation();
+    assertRetainedChildChat();
     for (const state of changedStates) {
       state.data[pendingChildRollbackKey] = { version: 1, chatId, ranges: unhideRanges, rollbackPlan };
       if (!pendingUnhideStates.includes(state)) pendingUnhideStates.push(state);
@@ -13767,7 +13825,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
   if (childGuard) await saveChildRollbackLorebooks(changedStates, childGuard, childSaveChecks);
   else await saveMemoryRollbackLorebooks(changedStates);
-  assertChildIsolation?.();
+  if (childGuard) assertRetainedChildChat();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
   // Match the saved rollback before unhide replay can fail or switch chats.
@@ -13786,20 +13844,29 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
 
   for (const range of unhideRanges) {
-    assertChildIsolation?.();
+    assertRetainedChildChat();
     await executeSlashCommands(`/unhide ${range.start}-${range.end}`);
-    assertChildIsolation?.();
+    assertRetainedChildChat();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
   // Replay the whole receipt after interruption: /unhide is idempotent. Only
   // discard receipts once every range has run in the intended chat.
   if (pendingUnhideStates.length > 0) {
+    const chatPrefix = childBoundary > 0
+      ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1, { childPlan: true }) : null;
+    assertRetainedChildChat();
     const cleanupStates = states.filter(state => pendingUnhideStates.includes(state)).map(state => {
       const data = structuredClone(state.data);
       delete data[pendingChildRollbackKey];
       return { ...state, data, originalData: state.data,
         originalFingerprint: getLorebookDataFingerprint(state.data) };
     });
+    // Keep a small record in the last cleanup write. A later open can finish
+    // just the chat marker if its debounced save never reached storage.
+    cleanupStates.at(-1).data[completedChildRollbackKey] = {
+      version: 1, chatKey, childChatId: chatId, parentChatId: childGuard.parentChatId,
+      retainedBoundary: childBoundary, chatPrefix,
+    };
     await saveChildRollbackLorebooks(cleanupStates, childGuard);
     assertChildIsolation?.();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
@@ -13817,17 +13884,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   if (isChildChatRollback) {
     await childGuard.assertParentIsolation();
     assertChildIsolation();
-    const stmbMetadata = chat_metadata.STMemoryBooks && typeof chat_metadata.STMemoryBooks === "object"
-      ? chat_metadata.STMemoryBooks
-      : (chat_metadata.STMemoryBooks = {});
-    stmbMetadata.autoRollbackForChild = {
-      version: 1,
-      childChatId: chatId,
-      retainedBoundary: childBoundary,
-      status: "completed",
-      completedAt: new Date().toISOString(),
-    };
-    saveMetadataForCurrentContext();
+    recordChildRollbackCompletion(chatId, childBoundary);
   }
   eventSource.emit(MEMORY_TIER_CACHE_REFRESH_EVENT);
   refreshMemoryBoundaryUi();
