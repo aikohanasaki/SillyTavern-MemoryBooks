@@ -13413,6 +13413,7 @@ async function saveChildRollbackLorebooks(states, childRollback, {
       changed = true;
     }
     if (!changed) return;
+    assertRetainedChat?.();
     const repair = { name: restored.name, output, writtenFingerprint: getLorebookDataFingerprint(output) };
     try {
       await write(repair);

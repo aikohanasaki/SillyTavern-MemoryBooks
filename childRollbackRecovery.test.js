@@ -825,7 +825,7 @@ test('linked compensation restores the canonical before restoring its dependent'
 });
 
 
-for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-book edit', 'new link', 'local draft']) {
+for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-book edit', 'new link', 'local draft', 'chat edited']) {
     test(`dependent compensation checks the canonical following ${outcome}`, async () => {
         const state = linkedBooks('book');
         state.extraBooks.zcompanion.entries[2].content = 'Original character memory';
@@ -849,6 +849,7 @@ for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-
                 state.extraBooks.zcompanion.editorNote = 'Concurrent edit';
                 if (outcome === 'new link') state.extraBooks.zcompanion.entries[2].STMB_canonicalEntryUid = '3';
                 if (outcome === 'local draft') state.cache.set('zcompanion', { ...originalDependent, editorNote: 'Local draft' });
+                if (outcome === 'chat edited') state.messages[3].mes = 'Edited after restore';
             }
         };
         state.beforeBookWrite = (name, data) => {
