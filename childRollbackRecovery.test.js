@@ -1152,3 +1152,100 @@ test('compensation can restore a link to a canonical that was never written', as
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
 });
+
+async function withRollbackCrypto(crypto, run) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+    try {
+        Object.defineProperty(globalThis, 'crypto', { configurable: true, value: crypto });
+        return await run();
+    } finally {
+        if (original) Object.defineProperty(globalThis, 'crypto', original);
+        else delete globalThis.crypto;
+    }
+}
+
+for (const startSecure of [true, false]) {
+    for (const change of [null, 'retained message', 'saved book', 'pending book']) {
+        const direction = startSecure ? 'without Web Crypto on reopen' : 'with Web Crypto on reopen';
+        test(`interrupted child rollback ${change ? `rejects a changed ${change}` : 'resumes'} ${direction}`, async () => {
+            const { webcrypto } = await import('node:crypto');
+            const state = await withRollbackCrypto(startSecure ? webcrypto : undefined, openInterruptedBooks);
+            const plan = state.disk[receiptKey].rollbackPlan;
+            if (change === 'retained message') state.messages[1].mes = 'edited\u00a0\u732b';
+            if (change === 'saved book') state.disk.entries[3] = inheritedMemory(3, 42, 45);
+            if (change === 'pending book') state.extraBooks.zother.entries[2].content = 'edited \u732b';
+            const before = structuredClone({ book: state.disk, pending: state.extraBooks.zother });
+            state.cache.clear();
+
+            await withRollbackCrypto(startSecure ? undefined : webcrypto, state.run);
+
+            if (change) {
+                assert.deepEqual(state.writtenBooks, ['book']);
+                assert.deepEqual({ book: state.disk, pending: state.extraBooks.zother }, before);
+                assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+                assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+            } else {
+                assert.deepEqual(state.errors, []);
+                assert.deepEqual(state.disk.entries, {});
+                assert.deepEqual(state.extraBooks.zother.entries, {});
+                assert.equal(state.disk[receiptKey], undefined);
+                assert.equal(state.extraBooks.zother[receiptKey], undefined);
+                assert.ok(state.metadata.STMemoryBooks.autoRollbackForChild);
+                assert.match(plan.chatPrefix, /^fnv1a64:[0-9a-f]{16}$/);
+                for (const book of plan.books) {
+                    assert.match(book.before, /^fnv1a64:[0-9a-f]{16}$/);
+                    assert.match(book.after, /^fnv1a64:[0-9a-f]{16}$/);
+                }
+            }
+            assert.deepEqual(state.commands, []);
+        });
+    }
+}
+
+test('a legacy SHA-256 child plan stays pending without Web Crypto and can still resume with it', async () => {
+    const { createHash, webcrypto } = await import('node:crypto');
+    const { fingerprintRollbackEntry } = await import('./memoryRollback.js');
+    const state = await openInterruptedBooks();
+    state.messages[1].mes = 'saved Unicode \u732b \ud83d\udc08';
+    const plan = state.disk[receiptKey].rollbackPlan;
+    plan.chatPrefix = await withRollbackCrypto(webcrypto, () => fingerprintRollbackChatPrefix(state.messages, 36));
+    const sha = data => createHash('sha256').update(fingerprintRollbackEntry(data)).digest('hex');
+    plan.books[0].before = sha({ entries: { 1: inheritedMemory(1, 37, 39) } });
+    plan.books[0].after = sha({ entries: {} });
+    plan.books[1].before = sha(state.extraBooks.zother);
+    plan.books[1].after = sha({ entries: {} });
+    const before = structuredClone({ book: state.disk, pending: state.extraBooks.zother });
+    state.cache.clear();
+
+    await withRollbackCrypto(undefined, state.run);
+
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual({ book: state.disk, pending: state.extraBooks.zother }, before);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+
+    state.errors.length = 0;
+    await withRollbackCrypto(webcrypto, state.run);
+
+    assert.deepEqual(state.errors, []);
+    assert.deepEqual(state.commands, []);
+    assert.equal(state.disk[receiptKey], undefined);
+    assert.deepEqual(state.extraBooks.zother.entries, {});
+    assert.equal(state.extraBooks.zother[receiptKey], undefined);
+    assert.ok(state.metadata.STMemoryBooks.autoRollbackForChild);
+});
+
+test('unrecognized child plan evidence cannot be mistaken for a matching digest', async () => {
+    const state = await openInterruptedBooks();
+    const bookEvidence = state.disk[receiptKey].rollbackPlan.books[0];
+    bookEvidence.before = 'unknown:0123456789abcdef';
+    const before = structuredClone({ book: state.disk, pending: state.extraBooks.zother });
+    state.cache.clear();
+
+    await state.run();
+
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual({ book: state.disk, pending: state.extraBooks.zother }, before);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});

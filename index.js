@@ -13053,7 +13053,9 @@ async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
     throw rollbackBookConflict(states[0].name);
   }
   if (plan.retainedBoundary > 0
-    && (!plan.chatPrefix || await fingerprintRollbackChatPrefix(chat, plan.retainedBoundary - 1) !== plan.chatPrefix)) {
+    && (!plan.chatPrefix
+      || await fingerprintRollbackChatPrefix(chat, plan.retainedBoundary - 1,
+        { childPlan: true, expected: plan.chatPrefix }) !== plan.chatPrefix)) {
     throw rollbackBookConflict(states[0].name);
   }
 
@@ -13062,8 +13064,11 @@ async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
   const applied = new Set();
   for (const state of states) {
     const expected = books.get(state.name);
-    const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey);
-    if (!expected || (fingerprint !== expected.before && fingerprint !== expected.after)) {
+    if (typeof expected?.before !== "string" || typeof expected.after !== "string") {
+      throw rollbackBookConflict(state.name);
+    }
+    const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey, expected.before);
+    if (!fingerprint || (fingerprint !== expected.before && fingerprint !== expected.after)) {
       throw rollbackBookConflict(state.name);
     }
     if (fingerprint === expected.after && expected.before !== expected.after) applied.add(state.name);
@@ -13726,7 +13731,8 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
       retainedBoundary: childBoundary,
       parentChatId: childGuard.parentChatId,
       ranges: unhideRanges,
-      chatPrefix: childBoundary > 0 ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1) : null,
+      chatPrefix: childBoundary > 0
+        ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1, { childPlan: true }) : null,
       books: await Promise.all(states.map(async state => ({
         name: state.name,
         before: await fingerprintChildRollbackBook(state.originalData, pendingChildRollbackKey),
@@ -13736,7 +13742,9 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     if (childBoundary > 0 && !rollbackPlan.chatPrefix) throw rollbackBookConflict(states[0].name);
     if (resume) {
       for (const state of states) {
-        if (await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey) !== resume.books.get(state.name).after) {
+        const expected = resume.books.get(state.name).after;
+        const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey, expected);
+        if (!fingerprint || fingerprint !== expected) {
           throw rollbackBookConflict(state.name);
         }
       }

@@ -90,7 +90,7 @@ export function getDeletedMessageRollbackUnhideRanges(ranges, deletion, currentL
 }
 
 /** Hash only stable chat content/identity, never visibility or attachment data. */
-export async function fingerprintRollbackChatPrefix(messages, end) {
+export async function fingerprintRollbackChatPrefix(messages, end, { childPlan = false, expected } = {}) {
     if (!Number.isInteger(end) || end < 0 || !Array.isArray(messages) || messages.length <= end) return null;
     const identity = messages.slice(0, end + 1).map(message => [
         message?.send_date ?? null,
@@ -100,19 +100,34 @@ export async function fingerprintRollbackChatPrefix(messages, end) {
         message?.mes ?? null,
         message?.swipe_id ?? null,
     ]);
-    return digestRollbackEvidence(JSON.stringify(identity));
+    const value = JSON.stringify(identity);
+    return childPlan ? digestChildRollbackEvidence(value, expected) : digestRollbackEvidence(value);
 }
 
-async function digestRollbackEvidence(value) {
+function digestChildRollbackEvidence(value, expected) {
+    // New plans use the same evidence on HTTP/LAN and secure origins. Legacy
+    // plans must be checked with the algorithm that produced their evidence.
+    if (expected === undefined || (typeof expected === 'string' && /^fnv1a64:[0-9a-f]{16}$/.test(expected))) {
+        return digestRollbackEvidence(value, 'fnv1a64');
+    }
+    if (typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected)) {
+        return digestRollbackEvidence(value, 'sha256');
+    }
+    return null;
+}
+
+async function digestRollbackEvidence(value, algorithm) {
+    const subtle = globalThis.crypto?.subtle;
+    if (algorithm === 'sha256' && !subtle) return null;
     const bytes = new TextEncoder().encode(value);
-    if (!globalThis.crypto?.subtle) {
+    if (algorithm === 'fnv1a64' || !subtle) {
         // Detect accidental changes on HTTP/LAN installations too.
         // Prefix the non-cryptographic hash so it cannot match a SHA-256 record.
         let hash = 0xcbf29ce484222325n;
         for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
         return `fnv1a64:${hash.toString(16).padStart(16, '0')}`;
     }
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    const digest = await subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -136,10 +151,10 @@ export function fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot = fa
 }
 
 /** Store compact evidence for retrying an interrupted branch rollback. */
-export function fingerprintChildRollbackBook(data, receiptKey) {
+export function fingerprintChildRollbackBook(data, receiptKey, expected) {
     const content = { ...data };
     delete content[receiptKey];
-    return digestRollbackEvidence(fingerprintRollbackEntry(content));
+    return digestChildRollbackEvidence(fingerprintRollbackEntry(content), expected);
 }
 
 export function hasRollbackCanonicalEntries(data, originalData, requiredUids) {
