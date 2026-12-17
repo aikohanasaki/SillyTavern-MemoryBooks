@@ -1316,6 +1316,13 @@ for (const path of ['parent-owned source', 'missing source', 'no binding']) {
         await harness.controller.handleChatChanged('Parent - Branch #1');
         assert.equal(harness.metadataSaveCount, 0);
         assert.equal(parentReads, 1);
+        if (path === 'parent-owned source') {
+            // Retrying a known stale group must not allocate another unused copy.
+            await harness.controller.handleChatChanged('Parent - Branch #1');
+            assert.deepEqual([...harness.books.keys()], ['Source']);
+            assert.equal(harness.metadataSaveCount, 0);
+            assert.equal(harness.childReadyCount, 0);
+        }
 
         stale = false;
         harness.switchChat('Unrelated Chat');
@@ -1323,7 +1330,11 @@ for (const path of ['parent-owned source', 'missing source', 'no binding']) {
         harness.switchChat('Parent - Branch #1', childOnDisk, true);
         await harness.controller.handleChatChanged('Parent - Branch #1');
         assert.equal(harness.metadataSaveCount, 1);
-        assert.equal(parentReads, 2);
+        assert.equal(parentReads, path === 'parent-owned source' ? 4 : 2);
+        if (path === 'parent-owned source') {
+            assert.deepEqual([...harness.books.keys()], ['Source', 'Source Branch 1']);
+            assert.equal(harness.state.metadata.world_info, 'Source Branch 1');
+        }
         const expected = path === 'parent-owned source' ? 'completed' : path === 'missing source' ? 'failed' : 'skipped';
         assert.equal(harness.state.metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, expected);
     });

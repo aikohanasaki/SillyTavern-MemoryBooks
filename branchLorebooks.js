@@ -692,7 +692,9 @@ export function createBranchLorebookController(dependencies) {
                         return isLorebookOwnedByChat(data, current.chatId, checkedParentChatId)
                             && !hasPendingChildUnhide(data, current.chatId, recoveryBoundary);
                     });
-                if (reusingSkip || entriesSupportOwnership()) {
+                // A stale legacy group cannot save a new binding. Check it
+                // before creating copies so each retry does not leave another.
+                if (reusingSkip || entriesSupportOwnership() || deps.requiresFreshParentForSave?.()) {
                     parent = await loadParentBindings(checkedParentChatId);
                     if (!stillSameSelection()) return;
                     // A temporary parent-read failure leaves an already bound book in place.
