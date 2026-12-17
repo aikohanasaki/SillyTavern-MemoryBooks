@@ -569,6 +569,27 @@ export function createBranchLorebookController(dependencies) {
         ));
     }
 
+    function canRetryBranch(current) {
+        if (!current.chatId || !isActiveChat(current)) return false;
+        const chatKey = deps.getChatKey?.() || current.chatId;
+        const marker = current.branchMarker;
+        if (!current.mainChat || current.chatId === current.mainChat || !current.copyEnabled || (
+            marker?.branchChatId === current.chatId
+            && (marker.status === 'completed' || (
+                marker.status === 'skipped' && !(current.autoRollbackEnabled && hasCheckedOwnership(current))
+            ))
+        )) {
+            branchRetries.delete(chatKey);
+            deps.accessBranchRetryInTab?.('forget', chatKey);
+            return false;
+        }
+        const selection = getBranchSelectionSignature(current);
+        const local = branchRetries.get(chatKey);
+        const matchesLocal = local?.includes(selection);
+        if (local && !matchesLocal) branchRetries.delete(chatKey);
+        return deps.accessBranchRetryInTab?.('match', chatKey, selection) || !!matchesLocal;
+    }
+
     async function processBranch(previous, current, selectedBindings = null) {
         const metadata = deps.getChatMetadata?.();
         if (!metadata || processingBranches.has(metadata)) return;
@@ -593,6 +614,7 @@ export function createBranchLorebookController(dependencies) {
             { timeOut: 0, extendedTimeOut: 0 },
         );
         let progressNotification;
+        let deferred = false;
         try {
             if (!reusingSkip) progressNotification = notifyCopying();
             // Resolve the primary book through STMB's established manual/chat-bound
@@ -626,11 +648,15 @@ export function createBranchLorebookController(dependencies) {
                 expectedSelection = getBranchSelectionSignature(captureBranchSelection(current.chatId));
             };
             const rememberBranchRetry = () => {
+                deferred = true;
                 // A reopen can reload either the original disk state or a later local selection.
                 branchRetries.set(chatKey, [initialSelection, getBranchSelectionSignature(captureBranchSelection())]);
             };
             const deferBranch = error => {
                 rememberBranchRetry();
+                if (error?.code === 'STMB_BRANCH_SOURCE_CONFLICT') {
+                    deps.accessBranchRetryInTab?.('remember', chatKey, expectedSelection);
+                }
                 warnUnconfirmedBranchSave(error);
             };
             let parent = null;
@@ -806,7 +832,7 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 if (!stillSameSelection()) return;
-                if (recheckingSource || error?.code === 'STMB_BRANCH_SOURCE_CONFLICT') {
+                if (recheckingSource || ['STMB_BRANCH_SOURCE_CONFLICT', 'STMB_BRANCH_SOURCE_UNCONFIRMED'].includes(error?.code)) {
                     deferBranch(error);
                     return;
                 }
@@ -826,6 +852,9 @@ export function createBranchLorebookController(dependencies) {
             }
             throw error;
         } finally {
+            if (!deferred && isActiveChat(current) && deps.getChatMetadata?.() === metadata) {
+                deps.accessBranchRetryInTab?.('forget', chatKey);
+            }
             processingBranches.delete(metadata);
             clearNotification(progressNotification);
         }
@@ -840,9 +869,15 @@ export function createBranchLorebookController(dependencies) {
         return bindings.sourceNames;
     }
 
-    return {
+    const controller = {
         initialize() {
             previousSnapshot = capture();
+            // The host may have loaded the chat before registering CHAT_CHANGED.
+            if (previousSnapshot.mainChat && canRetryBranch(previousSnapshot)) {
+                return controller.handleChatChanged(previousSnapshot.chatId).catch(error => {
+                    deps.logger?.error?.('STMemoryBooks: Could not resume deferred branch copying:', error);
+                });
+            }
         },
         getPreviousSnapshot() {
             return previousSnapshot;
@@ -867,9 +902,7 @@ export function createBranchLorebookController(dependencies) {
             const autoRollbackChild = isChildChatForAutoRollback(current);
             const alreadyCopied = !!getVerifiedCopyNames(current);
             const checkedOwnership = hasCheckedOwnership(current);
-            const chatKey = deps.getChatKey?.() || current.chatId;
-            const retryBranch = current.copyEnabled
-                && branchRetries.get(chatKey)?.includes(getBranchSelectionSignature(current));
+            const retryBranch = canRetryBranch(current);
             const alreadySkipped = current.branchMarker?.status === 'skipped'
                 && String(current.branchMarker.branchChatId || '') === current.chatId
                 && (current.branchMarker.reason !== 'already-owned' || checkedOwnership);
@@ -901,4 +934,5 @@ export function createBranchLorebookController(dependencies) {
             return autoRollbackChild || retryBranch || shouldCopyForChatChange(previous, current);
         },
     };
+    return controller;
 }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
@@ -255,6 +256,9 @@ function createHarness({
     saveMetadata = null,
     messageCount = 0,
     autoRollback = true,
+    initialize = true,
+    accessBranchRetryInTab = null,
+    getChatKey = null,
 }) {
     let state = {
         chatId: 'Parent',
@@ -271,6 +275,8 @@ function createHarness({
 
     const controller = createBranchLorebookController({
         getCurrentChatId: () => state.chatId,
+        getChatKey: () => getChatKey?.(state),
+        accessBranchRetryInTab,
         getChatMessages: () => state.messages,
         getMessageCount: () => messageCount,
         getChatMetadata: () => state.metadata,
@@ -322,7 +328,7 @@ function createHarness({
         },
         logger: { info() {}, error() {} },
     });
-    controller.initialize();
+    if (initialize) controller.initialize();
 
     return {
         controller,
@@ -1439,6 +1445,8 @@ test('a stored ownership marker alone cannot confirm an owned skip with the wron
 function createBranchStorageFixture({
     localGroups = [], groupsOnDisk = localGroups, chatHeader = null, cachedBook, storedBook, response,
     chatRef = { type: 'group', groupId: '4', chatId: 'Child' },
+    getSessionStorage = () => undefined,
+    listStatus = 200, bookListing = ['Own Book'], settingsListing = bookListing,
 } = {}) {
     const calls = [];
     const src = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
@@ -1447,13 +1455,16 @@ function createBranchStorageFixture({
     const progress = readFileSync(new URL('./stmbProgress.js', import.meta.url), 'utf8');
     const readJson = progress.slice(progress.indexOf('async function readJson('), progress.indexOf('async function persist('));
     const readChat = progress.slice(progress.indexOf('async function readChat('), progress.indexOf('function changed('));
+    const listBook = src.slice(src.indexOf('async function hasStoredChildRollbackBook('), src.indexOf('async function readStoredChildRollbackBook('));
     const controller = runInNewContext(
         readJson + readChat + '\nconst readStoredChat = readChat;\n'
-        + src.slice(start, end)
-        + '\n({ loadStoredBranchChatRecord, canSaveBranchBindings, readBranchSourceBook });',
+        + listBook + src.slice(start, end)
+        + '\n({ loadStoredBranchChatRecord, canSaveBranchBindings, readBranchSourceBook, accessBranchRetryInTab });',
         {
             AbortController, clearTimeout, setTimeout, PROGRESS_TIMEOUT_MS: 15,
             fingerprintRegenerationValue, getGroupChatMetadata,
+            getStringHash: (value, seed = 0) => createHash('sha256').update(`${seed}:${value}`).digest().readUIntBE(0, 6),
+            get sessionStorage() { return getSessionStorage(); },
             getCurrentStmbChatRef: () => chatRef,
             getContext: () => ({ groups: localGroups }),
             getRequestHeaders: () => ({}),
@@ -1464,7 +1475,16 @@ function createBranchStorageFixture({
                     assert.deepEqual(JSON.parse(request.body), { id: 'Parent', with_metadata: true });
                     return { ok: true, json: async () => [{ chat_metadata: chatHeader }] };
                 }
-                if (response) return response(request);
+                if (response) return response(request, url);
+                if (url === '/api/worldinfo/list') {
+                    return {
+                        ok: listStatus === 200, status: listStatus,
+                        json: async () => bookListing?.map(file_id => ({ file_id })),
+                    };
+                }
+                if (url === '/api/settings/get') {
+                    return { ok: true, json: async () => ({ world_names: settingsListing }) };
+                }
                 return { ok: true, json: async () => url === '/api/groups/all' ? groupsOnDisk : storedBook };
             },
         },
@@ -1673,6 +1693,64 @@ test('distinguishes a saved edit after the first disk read from an initially div
     await assert.rejects(pending.readBranchSourceBook('Own Book', original), { code: 'STMB_BRANCH_SOURCE_CONFLICT' });
 });
 
+test('accepts genuinely empty books on fresh reads and rechecks through the host’s storage list', async () => {
+    const storedBook = { entries: {} };
+    const previous = { entries: { 1: { content: 'Deleted' } } };
+    const native = createBranchStorageFixture({ storedBook });
+    assert.deepEqual(await native.readBranchSourceBook('Own Book'), storedBook);
+    assert.deepEqual(await native.readBranchSourceBook('Own Book', previous), storedBook);
+    assert.deepEqual(native.calls.map(([url]) => url), [
+        '/api/worldinfo/get', '/api/worldinfo/list', '/api/worldinfo/get', '/api/worldinfo/list',
+    ]);
+
+    const legacy = createBranchStorageFixture({ storedBook, listStatus: 404 });
+    assert.deepEqual(await legacy.readBranchSourceBook('Own Book', previous), storedBook);
+    assert.deepEqual(legacy.calls.map(([url]) => url), [
+        '/api/worldinfo/get', '/api/worldinfo/list', '/api/settings/get',
+    ]);
+});
+
+test('distinguishes a missing source from a storage listing it cannot confirm', async () => {
+    const storedBook = { entries: {} };
+    const missing = createBranchStorageFixture({ storedBook, bookListing: [] });
+    await assert.rejects(missing.readBranchSourceBook('Own Book'), {
+        code: 'STMB_BRANCH_SOURCE_UNCONFIRMED', message: /missing from storage/,
+    });
+    const unsupported = createBranchStorageFixture({ storedBook, listStatus: 405, settingsListing: {} });
+    await assert.rejects(unsupported.readBranchSourceBook('Own Book'), {
+        code: 'STMB_BRANCH_SOURCE_UNCONFIRMED', message: /Could not verify/,
+    });
+    const unavailable = createBranchStorageFixture({ storedBook, listStatus: 503 });
+    await assert.rejects(unavailable.readBranchSourceBook('Own Book'), { message: /Could not verify/ });
+    assert.deepEqual(unavailable.calls.map(([url]) => url), ['/api/worldinfo/get', '/api/worldinfo/list']);
+});
+
+for (const exists of [true, false]) {
+    test(`during a parent lookup an empty source is ${exists ? 'copied when still present' : 'preserved when missing'}`, async () => {
+        const storedBook = { entries: { 1: { STMB_chatId: 'Old Branch', content: 'Deleted' } } };
+        const bookListing = ['Own Book'];
+        const fixture = createBranchStorageFixture({ storedBook, bookListing });
+        const harness = createHarness({
+            parentMetadata: {},
+            worlds: { 'Own Book': storedBook },
+            loadWorldInfo: name => fixture.readBranchSourceBook(name),
+            reloadWorldInfo: fixture.readBranchSourceBook,
+            loadChatMetadata: async () => {
+                storedBook.entries = {};
+                if (!exists) bookListing.length = 0;
+                return { world_info: 'Parent Book' };
+            },
+        });
+        const metadata = { main_chat: 'Parent', world_info: 'Own Book' };
+        harness.switchChat('Old Branch', metadata);
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(metadata.world_info, exists ? 'Own Book Branch 1' : 'Own Book');
+        assert.equal(harness.metadataSaveCount, exists ? 1 : 0);
+        if (exists) assert.deepEqual(harness.books.get(metadata.world_info), { entries: {} });
+        else assert.equal(harness.books.size, 1);
+    });
+}
+
 test('preserves a source with a pre-existing unsaved edit until that edit is saved', async () => {
     const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved' } } };
     const cachedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Pending' } } };
@@ -1700,33 +1778,123 @@ test('preserves a source with a pre-existing unsaved edit until that edit is sav
     assert.equal(harness.books.get(child.world_info).entries[1].content, 'Pending');
 });
 
-test('an unchanged stale cache defers until a fresh page can read the saved source', async () => {
+function createRetryTab() {
+    const values = new Map();
+    return {
+        values,
+        storage: {
+            getItem: key => values.get(key) ?? null,
+            setItem: (key, value) => values.set(key, value),
+            removeItem: key => values.delete(key),
+        },
+    };
+}
+
+test('reloading an already open branch retries a stale source with branch rollback disabled', async () => {
     const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved in another tab' } } };
     const staleBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Older saved version' } } };
-    const child = { main_chat: 'Parent', world_info: 'Own Book' };
-    const openChild = cachedBook => {
-        const fixture = createBranchStorageFixture({ cachedBook, storedBook });
-        const harness = createHarness({
-            parentMetadata: {}, worlds: { 'Own Book': storedBook },
-            loadWorldInfo: fixture.readBranchSourceBook,
+    const tab = createRetryTab();
+    const openPage = (cachedBook, initialize) => {
+        const fixture = createBranchStorageFixture({ cachedBook, storedBook, getSessionStorage: () => tab.storage });
+        return createHarness({
+            parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
+            loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false, initialize,
+            accessBranchRetryInTab: fixture.accessBranchRetryInTab,
         });
-        harness.switchChat('Old Branch', child);
-        return harness;
     };
-    const stale = openChild(staleBook);
-    await stale.controller.handleChatChanged('Old Branch');
-    await stale.controller.handleChatChanged('Old Branch');
+    const branch = 'Parent - Branch #1';
+    const stale = openPage(staleBook, true);
+    stale.setBranch();
+    const onDisk = structuredClone(stale.state.metadata);
+    await stale.controller.handleChatChanged(branch);
+    await stale.controller.handleChatChanged(branch);
     assert.equal(stale.metadataSaveCount, 0);
     assert.equal(stale.books.size, 1);
-    assert.equal(child.world_info, 'Own Book');
+    assert.equal(stale.state.metadata.world_info, 'Own Book');
     assert.equal(stale.notifications.filter(({ level, message }) =>
         level === 'warning' && /reloading this page/.test(message)).length, 2);
+    assert.equal(tab.values.size, 1);
+    const [[key, value]] = tab.values;
+    assert.match(key, /^STMemoryBooks\.branchCopy\.retry\.v1\.\d+\.\d+$/);
+    assert.match(value, /^\d+\.\d+$/);
 
-    const refreshed = openChild();
-    await refreshed.controller.handleChatChanged('Old Branch');
-    assert.equal(child.world_info, 'Own Book Branch 1');
-    assert.equal(refreshed.books.get(child.world_info).entries[1].content, 'Saved in another tab');
+    const refreshed = openPage(undefined, false);
+    refreshed.switchChat(branch, onDisk);
+    await refreshed.controller.initialize();
+    assert.equal(refreshed.state.metadata.world_info, 'Own Book Branch 1');
+    assert.equal(refreshed.books.get(onDisk.world_info).entries[1].content, 'Saved in another tab');
     assert.equal(refreshed.metadataSaveCount, 1);
+    assert.equal(refreshed.childReadyCount, 0);
+    assert.equal(tab.values.size, 0);
+    await refreshed.controller.handleChatChanged(branch);
+    assert.equal(refreshed.metadataSaveCount, 1);
+
+    // Simulate a page closing after the completed marker was saved but
+    // before its tab retry could be removed.
+    tab.values.set(key, value);
+    const completed = openPage(undefined, false);
+    completed.switchChat(branch, structuredClone(onDisk));
+    await completed.controller.initialize();
+    assert.equal(completed.metadataSaveCount, 0);
+    assert.equal(tab.values.size, 0);
+});
+
+test('a different chat cannot consume a retry, and changing the binding drops it', async () => {
+    const storedBook = { entries: { 1: { STMB_chatId: 'Parent' } } };
+    const tab = createRetryTab();
+    const branch = 'Parent - Branch #1';
+    const start = (avatar, cachedBook, initialize = true) => {
+        const fixture = createBranchStorageFixture({ cachedBook, storedBook, getSessionStorage: () => tab.storage });
+        return createHarness({
+            parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
+            loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false, initialize,
+            getChatKey: state => `character:${avatar}:${state.chatId}`,
+            accessBranchRetryInTab: fixture.accessBranchRetryInTab,
+        });
+    };
+    const stale = start('first', { entries: { 1: { content: 'unsaved' } } });
+    stale.setBranch();
+    await stale.controller.handleChatChanged(branch);
+    assert.equal(tab.values.size, 1);
+
+    const unrelated = start('second', undefined, false);
+    unrelated.switchChat(branch, structuredClone(stale.state.metadata));
+    await unrelated.controller.initialize();
+    assert.equal(unrelated.metadataSaveCount, 0);
+    assert.equal(tab.values.size, 1);
+
+    const changed = start('first', undefined, false);
+    changed.switchChat(branch, { main_chat: 'Parent', world_info: 'Deliberate Selection' });
+    await changed.controller.initialize();
+    assert.equal(changed.metadataSaveCount, 0);
+    assert.equal(changed.state.metadata.world_info, 'Deliberate Selection');
+    assert.equal(tab.values.size, 0);
+    changed.state.metadata.world_info = 'Own Book';
+    await changed.controller.handleChatChanged(branch);
+    assert.equal(changed.metadataSaveCount, 0);
+});
+
+test('storage access errors do not disrupt in-tab retries', async () => {
+    const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved' } } };
+    const cachedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Local' } } };
+    const fixture = createBranchStorageFixture({
+        cachedBook, storedBook,
+        getSessionStorage: () => { throw new DOMException('Storage disabled', 'SecurityError'); },
+    });
+    const harness = createHarness({
+        parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
+        loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false,
+        accessBranchRetryInTab: fixture.accessBranchRetryInTab,
+    });
+    harness.setBranch();
+    const branch = 'Parent - Branch #1';
+    await harness.controller.handleChatChanged(branch);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.state.metadata.world_info, 'Own Book');
+    storedBook.entries[1].content = 'Local';
+    await harness.controller.handleChatChanged(branch);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.state.metadata.world_info, 'Own Book Branch 1');
 });
 
 test('the manual picker can leave the choice to the branch controller without saving', async () => {

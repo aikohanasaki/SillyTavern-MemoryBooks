@@ -43,7 +43,7 @@ import {
   reloadEditor,
 } from "../../../world-info.js";
 import { lodash, Handlebars, DOMPurify } from "../../../../lib.js";
-import { escapeHtml } from "../../../utils.js";
+import { escapeHtml, getStringHash } from "../../../utils.js";
 import {
   compileScene,
   createSceneRequest,
@@ -778,11 +778,8 @@ function canSaveBranchBindings(parent) {
 
 async function readBranchSourceBook(name, previousStored = null) {
   const stored = await readBranchStorageJson("/api/worldinfo/get", { name });
-  // The host also returns empty entries for a missing book.
-  // A previously nonempty book coming back empty is unconfirmed.
   const entries = stored?.entries;
-  if (!entries || typeof entries !== "object" || Array.isArray(entries)
-    || (Object.keys(previousStored?.entries || {}).length > 0 && Object.keys(entries).length === 0)) {
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
     throw new Error(`Could not confirm the source Memory Book "${name}" in storage.`);
   }
   const cached = worldInfoCache.get(name);
@@ -797,7 +794,47 @@ async function readBranchSourceBook(name, previousStored = null) {
       throw error;
     }
   }
+  // The host also returns exactly { entries: {} } for a missing book.
+  if (Object.keys(stored).length === 1 && Object.keys(entries).length === 0) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PROGRESS_TIMEOUT_MS);
+    try {
+      const exists = await hasStoredChildRollbackBook(name, controller.signal).catch(() => null);
+      if (exists !== true) {
+        const error = new Error(exists === false
+          ? `The source Memory Book "${name}" is missing from storage.`
+          : `Could not verify that the empty source Memory Book "${name}" exists in storage.`);
+        error.code = "STMB_BRANCH_SOURCE_UNCONFIRMED";
+        throw error;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   return stored;
+}
+
+function accessBranchRetryInTab(action, chatKey, selection) {
+  // Store only digests of the exact chat and selection in this page session.
+  const digest = value => `${getStringHash(value)}.${getStringHash(value, 1)}`;
+  try {
+    const storage = globalThis.sessionStorage;
+    const key = `STMemoryBooks.branchCopy.retry.v1.${digest(chatKey)}`;
+    if (action === "forget") {
+      storage.removeItem(key);
+      return false;
+    }
+    const expected = digest(selection);
+    if (action === "remember") {
+      storage.setItem(key, expected);
+      return true;
+    }
+    const saved = storage.getItem(key);
+    if (saved && saved !== expected) storage.removeItem(key);
+    return saved === expected;
+  } catch {
+    return false;
+  }
 }
 
 function getBranchLorebookController() {
@@ -806,6 +843,7 @@ function getBranchLorebookController() {
   branchLorebookController = createBranchLorebookController({
     getCurrentChatId,
     getChatKey: getStmbChatKey,
+    accessBranchRetryInTab,
     getChatMessages: () => chat,
     getMessageCount: () => chat?.length || 0,
     getChatMetadata: () => chat_metadata,
@@ -13113,14 +13151,16 @@ async function hasStoredChildRollbackBook(name, signal) {
   const listing = await fetch("/api/worldinfo/list", options);
   if (listing.ok) {
     const books = await listing.json();
-    return Array.isArray(books) && books.some(book => book?.file_id === name);
+    if (!Array.isArray(books)) return null;
+    if (books.some(book => book?.file_id === name)) return true;
+    return books.every(book => typeof book?.file_id === "string") ? false : null;
   }
 
   // SillyTavern 1.14 lists filenames in settings instead of the world-info API.
-  if (listing.status !== 404 && listing.status !== 405) return false;
+  if (listing.status !== 404 && listing.status !== 405) return null;
   const settings = await fetch("/api/settings/get", options);
   const names = settings.ok ? (await settings.json())?.world_names : null;
-  return Array.isArray(names) && names.includes(name);
+  return Array.isArray(names) && names.every(item => typeof item === "string") ? names.includes(name) : null;
 }
 
 async function readStoredChildRollbackBook(name) {
