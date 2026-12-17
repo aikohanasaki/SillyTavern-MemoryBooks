@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Автооткат для этой ветки или контрольной точки пропущен, поскольку копирование Memory Books отключено."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Автооткат ветки/контрольной точки пропущен: не удалось проверить отдельные копии всех активных Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Автооткат ветки или контрольной точки остановлен после попытки сохранения. Возможно, восстановление ещё не завершено."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Откат Memory Books в этой ветке не завершён. Восстановите исходные привязки Memory Books, чтобы продолжить восстановление."
   ,"STMemoryBooks_AutoRollbackDesc": "Если удалённые сообщения делают уже обработанные воспоминания недействительными, применяются выбранные действия отката. Удаление воспоминаний или консолидаций необратимо."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Обновить ID последнего обработанного сообщения"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Удалить последнее воспоминание"

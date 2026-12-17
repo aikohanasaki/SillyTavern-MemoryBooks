@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "La restauration automatique de cette branche ou de ce point de contrôle a été ignorée, car la copie des Memory Books est désactivée."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "La restauration automatique de la branche ou du point de contrôle a été ignorée, car les copies indépendantes de tous les Memory Books actifs n’ont pas pu être vérifiées."
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "La restauration automatique de la branche ou du point de contrôle s’est arrêtée après une tentative d’enregistrement. La récupération est peut-être encore en attente."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "La restauration des Memory Books de cette branche est inachevée. Rétablissez les associations d’origine des Memory Books pour reprendre la récupération."
   ,"STMemoryBooks_AutoRollbackDesc": "Lorsque des messages supprimés invalident des Mémoires déjà traitées, applique les actions de restauration sélectionnées. La suppression de Mémoires ou de consolidations est irréversible."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Mettre à jour l’ID du dernier message traité"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Supprimer la dernière Mémoire"

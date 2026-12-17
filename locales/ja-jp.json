@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Memory Bookのコピーが無効なため、このブランチまたはチェックポイントの自動ロールバックをスキップしました。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "有効なすべてのMemory Bookの独立したコピーを確認できなかったため、ブランチ／チェックポイントの自動ロールバックをスキップしました。"
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "保存を試みた後、ブランチ／チェックポイントの自動ロールバックが停止しました。復旧がまだ完了していない可能性があります。"
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "このブランチのMemory Bookのロールバックは完了していません。復旧を再開するには、Memory Bookの割り当てを元に戻してください。"
   ,"STMemoryBooks_AutoRollbackDesc": "削除したメッセージによって処理済みメモリが無効になった場合、選択したロールバック操作を適用します。メモリや統合の削除は元に戻せません。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "最後に処理したメッセージIDを更新"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "最後のメモリを削除"

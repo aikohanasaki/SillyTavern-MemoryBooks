@@ -240,6 +240,7 @@ test('reads active and older chat metadata only from the requested group', () =>
 function createHarness({
     manualMode = false,
     isGroup = false,
+    narratorMode = false,
     lockedLorebookName = '',
     lockedCharacterBindingKeys = [],
     parentMetadata,
@@ -294,6 +295,11 @@ function createHarness({
             },
         }),
         isGroupChat: () => group,
+        isNarratorMode: () => narratorMode,
+        getNarratorCharacterLorebooks: () => Object.fromEntries(
+            (state.metadata?.STMemoryBooks?.narratorMode?.members || [])
+                .map(member => [member.id, member.lorebookName]),
+        ),
         getWorldNames: () => Array.from(books.keys()),
         loadWorldInfo: async (name, previousStored) => {
             if (previousStored) return reloadWorldInfo
@@ -962,6 +968,121 @@ for (const { receiptChatId, completed, scenario } of [
         if (completed) assert.equal(harness.notifications.some(({ level }) => level === 'warning'), false);
     });
 }
+
+const restoreRollbackBindingsMessage =
+    'This branch has an unfinished Memory Book rollback. Restore its original Memory Book bindings to resume recovery.';
+
+function narratorRollbackFixture(receiptChatId = 'Old Branch') {
+    const receiptKey = 'STMB_pendingChildRollbackUnhide';
+    const names = ['Narrator Branch 1', 'Alice Branch 1'];
+    const [canonical, cast] = names;
+    const receipt = {
+        version: 1,
+        chatId: receiptChatId,
+        ranges: [],
+        rollbackPlan: {
+            parentChatId: 'Parent',
+            retainedBoundary: 25,
+            ranges: [],
+            books: names.map(name => ({ name })),
+        },
+    };
+    const metadata = {
+        main_chat: 'Parent',
+        world_info: canonical,
+        STMemoryBooks: {
+            narratorMode: { members: [{ id: 'alice', lorebookName: 'Replacement Book' }] },
+            [BRANCH_LOREBOOK_METADATA_KEY]: {
+                version: BRANCH_LOREBOOK_METADATA_VERSION,
+                status: 'completed',
+                parentChatId: 'Parent',
+                branchChatId: 'Old Branch',
+                mappings: names.map(copyName => ({ copyName })),
+            },
+        },
+    };
+    const worlds = {
+        [canonical]: { entries: {}, [receiptKey]: receipt },
+        [cast]: { entries: { 2: { STMB_chatId: 'Old Branch' } } },
+        'Replacement Book': { entries: {} },
+    };
+    return { canonical, cast, metadata, worlds, receiptKey, receipt };
+}
+
+test('a Narrator rollback plan preserves the original copies and bindings after a reload', async () => {
+    const { canonical, cast, metadata, worlds, receiptKey, receipt } = narratorRollbackFixture();
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds, messageCount: 30,
+    });
+    harness.switchChat('Old Branch', metadata);
+    harness.controller.initialize();
+    const selectionBefore = structuredClone(metadata);
+
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.deepEqual(metadata, selectionBefore);
+    assert.deepEqual(Object.fromEntries(harness.books), worlds);
+    assert.deepEqual(harness.books.get(canonical)[receiptKey], receipt);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.childReadyCount, 0);
+    assert.deepEqual(harness.notifications.filter(({ level }) => level === 'warning').map(({ message }) => message),
+        [restoreRollbackBindingsMessage]);
+
+    metadata.STMemoryBooks.narratorMode.members[0].lorebookName = cast;
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
+    assert.equal(harness.childReadyCount, 1);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.deepEqual(Object.fromEntries(harness.books), worlds);
+});
+
+test('a matching plan found in a refreshed source stops copying before either book changes', async () => {
+    const { canonical, metadata, worlds, receiptKey, receipt } = narratorRollbackFixture();
+    worlds[canonical] = { entries: { 1: { STMB_chatId: 'Old Branch' } } };
+    worlds['Replacement Book'].entries[2] = { STMB_chatId: 'Old Branch' };
+    let refreshed = false;
+    const harness = createHarness({
+        narratorMode: true,
+        parentMetadata: { world_info: canonical },
+        worlds,
+        reloadWorldInfo: async (name, _previous, books) => {
+            if (name === canonical) {
+                books.get(name)[receiptKey] = receipt;
+                refreshed = true;
+            }
+            return structuredClone(books.get(name));
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    const selectionBefore = structuredClone(metadata);
+
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.equal(refreshed, true);
+    assert.deepEqual(metadata, selectionBefore);
+    assert.equal(harness.books.size, 3);
+    assert.deepEqual(harness.books.get(canonical)[receiptKey], receipt);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.childReadyCount, 0);
+    assert.equal(harness.notifications.at(-1).message, restoreRollbackBindingsMessage);
+});
+
+test('a rollback plan for a different branch does not prevent normal copying', async () => {
+    const { canonical, metadata, worlds } = narratorRollbackFixture('Different Branch');
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+    });
+    harness.switchChat('Old Branch', metadata);
+
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.notEqual(metadata.world_info, canonical);
+    assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
+    assert.equal(harness.childReadyCount, 1);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.notifications.some(({ level }) => level === 'warning'), false);
+});
+
 
 test('keeps a new manual selection made while checking the parent', async () => {
     const metadata = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };

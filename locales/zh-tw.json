@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "由於 Memory Book 複製功能已關閉，已略過此分支或檢查點的自動回復。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "無法確認所有作用中的 Memory Book 都有獨立副本，已略過分支／檢查點自動回復。"
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "嘗試儲存後，分支或檢查點的自動回復已停止。復原作業可能尚未完成。"
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "此分支的 Memory Book 回復尚未完成。請恢復原本的 Memory Book 綁定以繼續復原。"
   ,"STMemoryBooks_AutoRollbackDesc": "刪除的訊息使已處理的記憶失效時，執行所選的回復操作。刪除記憶或整合項目無法復原。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "更新最後處理的訊息 ID"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "刪除最後一則記憶"

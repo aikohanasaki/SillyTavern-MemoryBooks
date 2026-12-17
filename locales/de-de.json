@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Auto-Rollback für diesen Zweig oder Checkpoint wurde übersprungen, weil das Kopieren von Memory Books deaktiviert ist."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Auto-Rollback für Zweig/Checkpoint wurde übersprungen, weil unabhängige Kopien aller aktiven Memory Books nicht bestätigt werden konnten."
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Das automatische Rollback für den Zweig oder Checkpoint wurde nach einem Speicherversuch gestoppt. Die Wiederherstellung steht möglicherweise noch aus."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Für diesen Zweig ist ein Memory-Book-Rollback noch nicht abgeschlossen. Stellen Sie die ursprünglichen Memory-Book-Zuordnungen wieder her, um die Wiederherstellung fortzusetzen."
   ,"STMemoryBooks_AutoRollbackDesc": "Wenn gelöschte Nachrichten bereits verarbeitete Memories ungültig machen, werden die ausgewählten Rollback-Aktionen ausgeführt. Das Löschen von Memories oder Konsolidierungen kann nicht rückgängig gemacht werden."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "ID der zuletzt verarbeiteten Nachricht aktualisieren"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Letzte Memory löschen"

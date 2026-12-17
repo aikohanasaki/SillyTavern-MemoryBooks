@@ -1526,6 +1526,7 @@
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Rollback automatik untuk cabang atau checkpoint ini dilangkau kerana penyalinan Memory Book dimatikan."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Rollback automatik cabang/checkpoint dilangkau kerana salinan berasingan bagi semua Memory Book aktif tidak dapat disahkan."
   ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Rollback automatik cabang/checkpoint terhenti selepas cubaan menyimpan. Pemulihan mungkin masih belum selesai."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Rollback Memory Book bagi cabang ini belum selesai. Pulihkan pautan asal Memory Book untuk menyambung pemulihan."
   ,"STMemoryBooks_AutoRollbackDesc": "Apabila mesej yang dipadam membatalkan Memory yang telah diproses, gunakan tindakan rollback yang dipilih. Pemadaman Memory atau penggabungan tidak boleh dibuat asal."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Kemas kini ID mesej terakhir yang diproses"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Padam Memory terakhir"

@@ -269,6 +269,11 @@ function hasPendingChildUnhide(data, chatId, boundary) {
         && Array.isArray(receipt.ranges) && getChildRollbackUnhideRanges(receipt.ranges, boundary).length > 0;
 }
 
+function hasPendingChildRollbackPlan(data, chatId) {
+    const receipt = data?.STMB_pendingChildRollbackUnhide;
+    return receipt?.version === 1 && receipt.chatId === chatId && Object.hasOwn(receipt, 'rollbackPlan');
+}
+
 function getSelectedPrimary(snapshot) {
     return snapshot.manualModeEnabled
         ? snapshot.lockedLorebookName || snapshot.manualLorebook
@@ -696,6 +701,17 @@ export function createBranchLorebookController(dependencies) {
                 return;
             }
 
+            const refuseCopyWithPendingRollback = data => {
+                if (!hasPendingChildRollbackPlan(data, current.chatId)
+                    || hasCompletedChildRollback(metadata, current.chatId)) return false;
+                warnedRollbackRefusals.set(chatKey, getOwnershipBindingSignature(current.mainChat, bindings));
+                notify('warning', translate(
+                    'This branch has an unfinished Memory Book rollback. Restore its original Memory Book bindings to resume recovery.',
+                    'STMemoryBooks_BranchCopyRestoreRollbackBindings',
+                ));
+                return true;
+            };
+
             let mappings = [];
             let recheckingSource = !!reusingSkip;
             try {
@@ -709,6 +725,8 @@ export function createBranchLorebookController(dependencies) {
                             { name: sourceName },
                         ));
                     }
+                    // A rollback plan is tied to the original names and copy marker.
+                    if (refuseCopyWithPendingRollback(data)) return;
                     sourceDataByName.set(sourceName, cloneValue(data));
                 }
 
@@ -734,6 +752,7 @@ export function createBranchLorebookController(dependencies) {
                     for (const name of bindings.sourceNames) {
                         const data = await deps.loadWorldInfo(name, sourceDataByName.get(name));
                         if (!stillSameSelection()) return;
+                        if (refuseCopyWithPendingRollback(data)) return;
                         sourceDataByName.set(name, data);
                     }
                     // Keep an existing skip through an unavailable parent only
