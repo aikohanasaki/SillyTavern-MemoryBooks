@@ -74,7 +74,7 @@ async function persist(expected) {
     }
 }
 
-async function readChat(ref) {
+export async function readChat(ref) {
     const controller = new AbortController();
     const deadline = setTimeout(() => controller.abort(), PROGRESS_TIMEOUT_MS);
     try {

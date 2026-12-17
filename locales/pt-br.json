@@ -400,6 +400,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "A cópia do Livro de Memória “{{name}}” não foi criada.",
   "STMemoryBooks_BranchCopyWorking": "Copiando os Livros de Memória da ramificação. Não mude de chat até que o processo termine.",
   "STMemoryBooks_BranchCopyChatChanged": "A cópia dos Livros de Memória da ramificação foi interrompida porque o chat ativo mudou.",
+  "STMemoryBooks_BranchCopySourceConflict": "A cópia da ramificação foi pausada porque o Livro de Memória desta aba difere da versão salva. Copie as alterações não salvas para um local seguro antes de recarregar esta página e tente novamente.",
   "STMemoryBooks_LorebookNameTemplate": "Modelo de Nome do Lorebook:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Modelo para nomes de lorebooks criados automaticamente. Aceita os placeholders {{char}}, {{user}} e {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1521,6 +1522,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Ao abrir uma ramificação ou um ponto de controle, as Memories posteriores às mensagens mantidas são revertidas. São necessárias cópias independentes dos Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "A reversão automática desta ramificação ou ponto de controle foi ignorada porque a cópia de Memory Books está desativada."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "A reversão automática da ramificação/ponto de controle foi ignorada porque não foi possível verificar cópias independentes de todos os Memory Books ativos."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "A reversão automática da ramificação ou do ponto de controle foi interrompida após uma tentativa de salvar. A recuperação ainda pode estar pendente."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Esta ramificação tem uma reversão de Memory Books pendente. Restaure as associações originais dos Memory Books para retomar a recuperação."
   ,"STMemoryBooks_AutoRollbackDesc": "Quando mensagens excluídas invalidarem Memórias já processadas, aplique as ações de reversão selecionadas. A exclusão de Memórias ou consolidações é irreversível."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Atualizar o ID da última mensagem processada"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Excluir a última Memória"
@@ -1537,7 +1540,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Excluir consolidações dependentes?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "A reversão exige excluir as consolidações a seguir e reativar suas fontes diretas existentes. A exclusão de Memórias é irreversível."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Excluir e reverter"
-  ,"STMemoryBooks_AutoRollback_Conflict": "O Memory Book {{name}} mudou enquanto a reversão era preparada. Nenhuma outra alteração foi feita."
+  ,"STMemoryBooks_AutoRollback_Conflict": "A reversão foi interrompida. Algumas alterações podem já ter sido salvas. Confira o Memory Book “{{name}}” e o chat antes de tentar novamente."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "A recuperação da reversão também falhou para: {{books}}. Restaure esses Memory Books de um backup antes de continuar."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "A reversão encontrou Memórias sem metadados suficientes de chat/intervalo: {{entries}}. Repare os metadados STMB_chatId, STMB_start e STMB_end antes de tentar novamente."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "A reversão encontrou cópias de Memória vinculadas incompletas: {{details}}. Repare os metadados canônicos/de vínculo antes de tentar novamente."

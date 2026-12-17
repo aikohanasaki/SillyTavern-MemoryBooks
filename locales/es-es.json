@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "No se creó la copia del Libro de Memoria «{{name}}».",
   "STMemoryBooks_BranchCopyWorking": "Copiando los Libros de Memoria de la rama. No cambies de chat hasta que finalice el proceso.",
   "STMemoryBooks_BranchCopyChatChanged": "La copia de los Libros de Memoria de la rama se detuvo porque cambió el chat activo.",
+  "STMemoryBooks_BranchCopySourceConflict": "Se ha pausado la copia de la rama porque el Libro de Memoria de esta pestaña difiere de la versión guardada. Copia cualquier cambio sin guardar en un lugar seguro antes de recargar la página y vuelve a intentarlo.",
   "STMemoryBooks_LorebookNameTemplate": "Plantilla de Nombre de Lorebook:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Plantilla para nombres de lorebooks creados automáticamente. Admite los marcadores de posición {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Al abrir una rama o un punto de control, se revierten los recuerdos posteriores a sus mensajes conservados. Se necesitan copias independientes de los Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Se omitió la reversión automática de esta rama o punto de control porque la copia de Memory Books está desactivada."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Se omitió la reversión automática de la rama o el punto de control porque no se pudieron verificar copias independientes de todos los Memory Books activos."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "La reversión automática de la rama o el punto de control se detuvo tras intentar guardar los cambios. Es posible que la recuperación siga pendiente."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Esta rama tiene una reversión de Memory Books pendiente. Restablece las asignaciones originales de los Memory Books para reanudar la recuperación."
   ,"STMemoryBooks_AutoRollbackDesc": "Cuando los mensajes eliminados invaliden Memorias ya procesadas, aplica las acciones de reversión seleccionadas. La eliminación de Memorias o consolidaciones es irreversible."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Actualizar el ID del último mensaje procesado"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Eliminar la última Memoria"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "¿Eliminar las consolidaciones dependientes?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "La reversión requiere eliminar las siguientes consolidaciones y volver a habilitar sus fuentes directas existentes. La eliminación de Memorias es irreversible."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Eliminar y revertir"
-  ,"STMemoryBooks_AutoRollback_Conflict": "El Memory Book {{name}} cambió mientras se preparaba la reversión. No se realizó ningún otro cambio."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Se detuvo la reversión. Es posible que algunos cambios ya se hayan guardado. Revisa el Memory Book «{{name}}» y el chat antes de volver a intentarlo."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "La recuperación de la reversión también falló para: {{books}}. Restaura estos Memory Books desde una copia de seguridad antes de continuar."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "La reversión encontró Memorias sin metadatos suficientes de chat/rango: {{entries}}. Repara sus metadatos STMB_chatId, STMB_start y STMB_end antes de volver a intentarlo."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "La reversión encontró copias de Memoria vinculadas incompletas: {{details}}. Repara los metadatos canónicos/de vínculo antes de volver a intentarlo."

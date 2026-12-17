@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Копия Книги Памяти «{{name}}» не создана.",
   "STMemoryBooks_BranchCopyWorking": "Книги Памяти для ветки копируются. Не переключайте чат до завершения операции.",
   "STMemoryBooks_BranchCopyChatChanged": "Копирование Книг Памяти для ветки остановлено, поскольку активный чат изменился.",
+  "STMemoryBooks_BranchCopySourceConflict": "Копирование ветки приостановлено, так как Книга Памяти в этой вкладке отличается от сохранённой версии. Скопируйте несохранённые изменения в надёжное место, затем перезагрузите страницу и повторите попытку.",
   "STMemoryBooks_LorebookNameTemplate": "Шаблон имени Лорбука:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Шаблон для автоматически создаваемых имен лорбуков. Поддерживает плейсхолдеры {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "При открытии ветки или контрольной точки откатываются Memories после сохранённых сообщений. Для этого нужны отдельные копии Memory Books."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Автооткат для этой ветки или контрольной точки пропущен, поскольку копирование Memory Books отключено."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Автооткат ветки/контрольной точки пропущен: не удалось проверить отдельные копии всех активных Memory Books."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Автооткат ветки или контрольной точки остановлен после попытки сохранения. Возможно, восстановление ещё не завершено."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Откат Memory Books в этой ветке не завершён. Восстановите исходные привязки Memory Books, чтобы продолжить восстановление."
   ,"STMemoryBooks_AutoRollbackDesc": "Если удалённые сообщения делают уже обработанные воспоминания недействительными, применяются выбранные действия отката. Удаление воспоминаний или консолидаций необратимо."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Обновить ID последнего обработанного сообщения"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Удалить последнее воспоминание"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Удалить зависимые консолидации?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Для отката необходимо удалить следующие консолидации и снова включить их существующие прямые источники. Удаление воспоминаний необратимо."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Удалить и откатить"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} изменился во время подготовки отката. Других изменений не внесено."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Откат остановлен. Часть изменений уже могла сохраниться. Перед повторной попыткой проверьте Memory Book «{{name}}» и чат."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Восстановление после отката также не удалось для: {{books}}. Восстановите эти Memory Books из резервной копии, прежде чем продолжить."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Откат обнаружил воспоминания без достаточных метаданных чата/диапазона: {{entries}}. Исправьте метаданные STMB_chatId, STMB_start и STMB_end и повторите попытку."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Откат обнаружил неполные связанные копии памяти: {{details}}. Исправьте канонические метаданные/метаданные связей и повторите попытку."

@@ -89,8 +89,8 @@ export function getDeletedMessageRollbackUnhideRanges(ranges, deletion, currentL
     return merged;
 }
 
-/** Hash only stable chat content/identity, never visibility or attachment data. */
-export async function fingerprintRollbackChatPrefix(messages, end) {
+/** Serialize stable chat identity, excluding visibility and attachment data. */
+export function getRollbackChatPrefixIdentity(messages, end) {
     if (!Number.isInteger(end) || end < 0 || !Array.isArray(messages) || messages.length <= end) return null;
     const identity = messages.slice(0, end + 1).map(message => [
         message?.send_date ?? null,
@@ -100,15 +100,39 @@ export async function fingerprintRollbackChatPrefix(messages, end) {
         message?.mes ?? null,
         message?.swipe_id ?? null,
     ]);
-    const bytes = new TextEncoder().encode(JSON.stringify(identity));
-    if (!globalThis.crypto?.subtle) {
-        // FNV-1a detects accidental chat changes on HTTP/LAN installations.
+    return JSON.stringify(identity);
+}
+
+export async function fingerprintRollbackChatPrefix(messages, end, { childPlan = false, expected } = {}) {
+    const value = getRollbackChatPrefixIdentity(messages, end);
+    if (value === null) return null;
+    return childPlan ? digestChildRollbackEvidence(value, expected) : digestRollbackEvidence(value);
+}
+
+function digestChildRollbackEvidence(value, expected) {
+    // New plans use the same evidence on HTTP/LAN and secure origins. Legacy
+    // plans must be checked with the algorithm that produced their evidence.
+    if (expected === undefined || (typeof expected === 'string' && /^fnv1a64:[0-9a-f]{16}$/.test(expected))) {
+        return digestRollbackEvidence(value, 'fnv1a64');
+    }
+    if (typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected)) {
+        return digestRollbackEvidence(value, 'sha256');
+    }
+    return null;
+}
+
+async function digestRollbackEvidence(value, algorithm) {
+    const subtle = globalThis.crypto?.subtle;
+    if (algorithm === 'sha256' && !subtle) return null;
+    const bytes = new TextEncoder().encode(value);
+    if (algorithm === 'fnv1a64' || !subtle) {
+        // Detect accidental changes on HTTP/LAN installations too.
         // Prefix the non-cryptographic hash so it cannot match a SHA-256 record.
         let hash = 0xcbf29ce484222325n;
         for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
         return `fnv1a64:${hash.toString(16).padStart(16, '0')}`;
     }
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+    const digest = await subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -129,6 +153,22 @@ export function fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot = fa
     const copy = clone(entry);
     if (excludeSidePromptSnapshot) delete copy[SIDE_PROMPT_SNAPSHOT_KEY];
     return JSON.stringify(stableValue(copy));
+}
+
+/** Store compact evidence for retrying an interrupted branch rollback. */
+export function fingerprintChildRollbackBook(data, receiptKey, expected) {
+    const content = { ...data };
+    delete content[receiptKey];
+    return digestChildRollbackEvidence(fingerprintRollbackEntry(content), expected);
+}
+
+export function hasRollbackCanonicalEntries(data, originalData, requiredUids) {
+    const entriesByUid = entries => new Map(Object.entries(entries || {})
+        .map(([key, entry]) => [getEntryUid(entry, key), entry]));
+    const current = entriesByUid(data?.entries);
+    const original = entriesByUid(originalData?.entries);
+    return Array.from(requiredUids).every(uid => current.has(uid) && original.has(uid)
+        && fingerprintRollbackEntry(current.get(uid)) === fingerprintRollbackEntry(original.get(uid)));
 }
 
 /** Remap copied Side Prompt history and rollback snapshots to the child chat. */
@@ -340,6 +380,55 @@ export function validateAndExpandLinkedRollbackSelections(states, selectionsByBo
         }
     }
     return issues;
+}
+
+export function orderLinkedRollbackWrites(states, changedStates) {
+    const deletedByBook = new Map();
+    const dependentsByBook = new Map();
+    const canonicalsByBook = new Map();
+    for (const state of changedStates) {
+        const retained = new Set(Object.entries(state.data?.entries || {})
+            .map(([key, entry]) => getEntryUid(entry, key)));
+        const deleted = new Set(Object.entries(state.originalData?.entries || {})
+            .map(([key, entry]) => getEntryUid(entry, key)).filter(uid => !retained.has(uid)));
+        deletedByBook.set(state.name, deleted);
+        dependentsByBook.set(state.name, new Set());
+        canonicalsByBook.set(state.name, new Map());
+    }
+
+    for (const state of states) {
+        for (const [key, entry] of Object.entries(state.originalData?.entries || {})) {
+            const canonicalBook = String(entry?.STMB_canonicalLorebook || '').trim();
+            const canonicalUid = String(entry?.STMB_canonicalEntryUid ?? '').trim();
+            if (!canonicalUid || !deletedByBook.get(canonicalBook)?.has(canonicalUid)) continue;
+            const uid = getEntryUid(entry, key);
+            if (!deletedByBook.get(state.name)?.has(uid)) {
+                return { issues: [`Deleting canonical entry ${canonicalUid} in ${canonicalBook} would leave linked entry ${uid} in ${state.name}`] };
+            }
+            if (state.name !== canonicalBook) {
+                dependentsByBook.get(canonicalBook).add(state.name);
+                const canonicals = canonicalsByBook.get(state.name);
+                if (!canonicals.has(canonicalBook)) canonicals.set(canonicalBook, new Set());
+                canonicals.get(canonicalBook).add(canonicalUid);
+            }
+        }
+    }
+
+    // Every persisted prefix must leave canonicals for all surviving links.
+    // Compensation runs in reverse, so it restores canonicals before links.
+    const ordered = [];
+    const planned = new Set();
+    while (ordered.length < changedStates.length) {
+        const next = changedStates.find(state => !planned.has(state.name)
+            && Array.from(dependentsByBook.get(state.name)).every(name => planned.has(name)));
+        if (!next) {
+            const blocked = changedStates.filter(state => !planned.has(state.name)).map(state => state.name);
+            return { issues: [`Branch rollback was skipped because linked Memory Books have circular dependencies: ${blocked.join(', ')}`] };
+        }
+        ordered.push(next);
+        planned.add(next.name);
+    }
+    return { ordered, dependentsByBook, canonicalsByBook, issues: [] };
 }
 
 export function collectConsolidationRollbackPlan(lorebookData, selectedMemoryUids) {

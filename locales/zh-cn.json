@@ -348,6 +348,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "未能创建记忆书副本“{{name}}”。",
   "STMemoryBooks_BranchCopyWorking": "正在复制分支记忆书。完成之前请勿切换聊天。",
   "STMemoryBooks_BranchCopyChatChanged": "由于当前聊天已切换，分支记忆书复制已停止。",
+  "STMemoryBooks_BranchCopySourceConflict": "此标签页中的记忆书与已保存的版本不一致，已暂停分支复制。请先将未保存的修改复制到安全的地方，再重新加载此页面并重试。",
   "STMemoryBooks_LorebookNameTemplate": "故事书名称模板:",
   "STMemoryBooks_LorebookNameTemplateDesc": "自动创建的故事书名称模板。支持 {{char}}, {{user}}, {{chat}} 占位符。",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "打开分支或检查点时，回滚保留消息之后的 Memory。此功能需要独立的 Memory Book 副本。"
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "由于 Memory Book 复制功能已关闭，已跳过此分支或检查点的自动回滚。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "无法确认所有活动 Memory Book 均有独立副本，已跳过分支/检查点自动回滚。"
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "尝试保存后，分支或检查点的自动回滚已停止。恢复操作可能尚未完成。"
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "此分支的 Memory Book 回滚尚未完成。请恢复原有的 Memory Book 绑定以继续恢复。"
   ,"STMemoryBooks_AutoRollbackDesc": "删除的消息使已处理的记忆失效时，执行所选的回滚操作。删除记忆或整合条目不可撤销。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "更新最后处理的消息 ID"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "删除最后一条记忆"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "删除依赖的整合条目？"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "回滚需要删除以下整合条目，并重新启用其仍存在的直接来源。删除记忆不可撤销。"
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "删除并回滚"
-  ,"STMemoryBooks_AutoRollback_Conflict": "准备回滚时 Memory Book“{{name}}”发生了变化。未进行其他更改。"
+  ,"STMemoryBooks_AutoRollback_Conflict": "回滚已停止。部分更改可能已保存。请先检查 Memory Book“{{name}}”和聊天记录，再重试。"
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "以下书籍的回滚恢复也失败了：{{books}}。继续前请从备份恢复这些 Memory Book。"
   ,"STMemoryBooks_AutoRollback_Ambiguous": "回滚发现聊天/范围元数据不足的记忆：{{entries}}。请修复其 STMB_chatId、STMB_start 和 STMB_end 元数据后重试。"
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "回滚发现不完整的链接记忆副本：{{details}}。请修复规范/链接元数据后重试。"

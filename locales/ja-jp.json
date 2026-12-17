@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "メモリーブックのコピー「{{name}}」は作成されませんでした。",
   "STMemoryBooks_BranchCopyWorking": "ブランチ用メモリーブックをコピーしています。完了するまでチャットを切り替えないでください。",
   "STMemoryBooks_BranchCopyChatChanged": "アクティブなチャットが変更されたため、ブランチ用メモリーブックのコピーを中止しました。",
+  "STMemoryBooks_BranchCopySourceConflict": "このタブのメモリーブックが保存済みの内容と異なるため、ブランチのコピーを一時停止しました。未保存の編集内容を別の場所に控えてから、このページを再読み込みしてもう一度お試しください。",
   "STMemoryBooks_LorebookNameTemplate": "ロアブック名テンプレート:",
   "STMemoryBooks_LorebookNameTemplateDesc": "自動作成されるロアブック名のテンプレート。{{char}}、{{user}}、{{chat}}プレースホルダーをサポートします。",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "ブランチまたはチェックポイントを開くと、保持されたメッセージ以降のメモリをロールバックします。独立したMemory Bookのコピーが必要です。"
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Memory Bookのコピーが無効なため、このブランチまたはチェックポイントの自動ロールバックをスキップしました。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "有効なすべてのMemory Bookの独立したコピーを確認できなかったため、ブランチ／チェックポイントの自動ロールバックをスキップしました。"
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "保存を試みた後、ブランチ／チェックポイントの自動ロールバックが停止しました。復旧がまだ完了していない可能性があります。"
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "このブランチのMemory Bookのロールバックは完了していません。復旧を再開するには、Memory Bookの割り当てを元に戻してください。"
   ,"STMemoryBooks_AutoRollbackDesc": "削除したメッセージによって処理済みメモリが無効になった場合、選択したロールバック操作を適用します。メモリや統合の削除は元に戻せません。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "最後に処理したメッセージIDを更新"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "最後のメモリを削除"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "依存する統合を削除しますか？"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "ロールバックには、次の統合の削除と、既存の直接ソースの再有効化が必要です。メモリの削除は元に戻せません。"
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "削除してロールバック"
-  ,"STMemoryBooks_AutoRollback_Conflict": "ロールバックの準備中にMemory Book「{{name}}」が変更されました。それ以外は変更されていません。"
+  ,"STMemoryBooks_AutoRollback_Conflict": "ロールバックが停止しました。一部の変更はすでに保存されている可能性があります。再試行する前に、Memory Book「{{name}}」とチャットを確認してください。"
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "ロールバックの復旧も次のブックで失敗しました：{{books}}。続行する前に、これらのMemory Bookをバックアップから復元してください。"
   ,"STMemoryBooks_AutoRollback_Ambiguous": "十分なチャット/範囲メタデータがないメモリが見つかりました：{{entries}}。STMB_chatId、STMB_start、STMB_endメタデータを修復してから再試行してください。"
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "不完全なリンク済みメモリコピーが見つかりました：{{details}}。正規/リンクメタデータを修復してから再試行してください。"

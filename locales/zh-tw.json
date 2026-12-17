@@ -348,6 +348,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "未能建立記憶書副本「{{name}}」。",
   "STMemoryBooks_BranchCopyWorking": "正在複製分支記憶書。完成之前請勿切換聊天。",
   "STMemoryBooks_BranchCopyChatChanged": "由於目前聊天已切換，分支記憶書複製已停止。",
+  "STMemoryBooks_BranchCopySourceConflict": "此分頁中的記憶書與已儲存的版本不一致，已暫停複製分支。請先將尚未儲存的編輯內容複製到安全的位置，再重新載入此頁面並重試。",
   "STMemoryBooks_LorebookNameTemplate": "故事書名稱範本:",
   "STMemoryBooks_LorebookNameTemplateDesc": "自動建立的故事書名稱範本。支援 {{char}}, {{user}}, {{chat}} 預留位置。",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "開啟分支或檢查點時，回復保留訊息之後的 Memory。此功能需要獨立的 Memory Book 副本。"
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "由於 Memory Book 複製功能已關閉，已略過此分支或檢查點的自動回復。"
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "無法確認所有作用中的 Memory Book 都有獨立副本，已略過分支／檢查點自動回復。"
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "嘗試儲存後，分支或檢查點的自動回復已停止。復原作業可能尚未完成。"
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "此分支的 Memory Book 回復尚未完成。請恢復原本的 Memory Book 綁定以繼續復原。"
   ,"STMemoryBooks_AutoRollbackDesc": "刪除的訊息使已處理的記憶失效時，執行所選的回復操作。刪除記憶或整合項目無法復原。"
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "更新最後處理的訊息 ID"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "刪除最後一則記憶"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "刪除相依的整合項目？"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "回復需要刪除下列整合項目，並重新啟用其仍存在的直接來源。刪除記憶無法復原。"
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "刪除並回復"
-  ,"STMemoryBooks_AutoRollback_Conflict": "準備回復時 Memory Book「{{name}}」發生變更。未進行其他變更。"
+  ,"STMemoryBooks_AutoRollback_Conflict": "回復已停止。部分變更可能已儲存。請先檢查 Memory Book「{{name}}」和聊天記錄，再重試。"
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "下列書籍的回復復原也失敗：{{books}}。繼續前請從備份還原這些 Memory Book。"
   ,"STMemoryBooks_AutoRollback_Ambiguous": "回復發現聊天/範圍中繼資料不足的記憶：{{entries}}。請修復其 STMB_chatId、STMB_start 和 STMB_end 中繼資料後再試一次。"
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "回復發現不完整的連結記憶副本：{{details}}。請修復標準/連結中繼資料後再試一次。"

@@ -9,6 +9,7 @@ import {
   chat,
   chat_metadata,
   getCurrentChatId,
+  getRequestHeaders,
   saveMetadata,
   saveChatDebounced,
   saveSettingsDebounced,
@@ -21,6 +22,7 @@ import { advancedPromptOrderButton, bindPromptBlockOrderButton } from './promptB
 import { Popup, POPUP_TYPE, POPUP_RESULT } from "../../../popup.js";
 import {
   extension_settings,
+  getContext,
 } from "../../../extensions.js";
 import { SlashCommandParser } from "../../../slash-commands/SlashCommandParser.js";
 import { SlashCommand } from "../../../slash-commands/SlashCommand.js";
@@ -34,13 +36,14 @@ import { executeSlashCommands } from "../../../slash-commands.js";
 import {
   METADATA_KEY,
   world_names,
+  worldInfoCache,
   loadWorldInfo,
   saveWorldInfo,
   updateWorldInfoList,
   reloadEditor,
 } from "../../../world-info.js";
 import { lodash, Handlebars, DOMPurify } from "../../../../lib.js";
-import { escapeHtml } from "../../../utils.js";
+import { escapeHtml, getStringHash } from "../../../utils.js";
 import {
   compileScene,
   createSceneRequest,
@@ -59,10 +62,13 @@ import {
   normalizeLorebookEntrySettings,
 } from "./addlore.js";
 import { autoCreateLorebook } from "./autocreate.js";
-import { createBranchLorebookController } from "./branchLorebooks.js";
+import {
+  createBranchLorebookController, getGroupChatMetadata, hasCompletedChildRollback,
+} from "./branchLorebooks.js";
 import {
   initializePendingProgress, progressChatLoaded, captureProgressSource, buildProgressOrigin,
   guardPendingProgress, hasPendingProgress, invalidatePendingProgress, showPendingProgress, pendingProgressLabel,
+  readChat as readStoredChat,
 } from "./stmbProgress.js";
 import {
   handleAutoSummaryMessageReceived,
@@ -133,6 +139,7 @@ import {
   GROUP_CHAT_CONSOLIDATION_PRESET_KEY,
   MEMORY_TIER_CACHE_REFRESH_EVENT,
   MEMORY_GENERATION,
+  PROGRESS_TIMEOUT_MS,
   SCENE_MANAGEMENT,
   UI_SETTINGS,
 } from "./constants.js";
@@ -277,11 +284,15 @@ import {
   computeRollbackCheckpoint,
   getChildRollbackUnhideRanges,
   getDeletedMessageRollbackUnhideRanges,
+  fingerprintChildRollbackBook,
   fingerprintRollbackChatPrefix,
+  getRollbackChatPrefixIdentity,
+  hasRollbackCanonicalEntries,
   isRollbackBaseMemory,
   createMessageDeletionTracker,
   fingerprintRollbackEntry,
   planSidePromptRestorations,
+  orderLinkedRollbackWrites,
   validateAndExpandLinkedRollbackSelections,
 } from "./memoryRollback.js";
 import {
@@ -676,15 +687,183 @@ const defaultSettings = {
   migrationVersion: 4,
 };
 
+async function readBranchStorageJson(url, body = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROGRESS_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      method: "POST", headers: getRequestHeaders(), cache: "no-cache",
+      body: JSON.stringify(body), signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`Branch storage read failed: ${response.status}`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function isLegacyBranchGroup(group) {
+  return !!group && (Object.hasOwn(group, "chat_metadata") || Object.hasOwn(group, "past_metadata"));
+}
+
+function getCurrentBranchGroup(ref = getCurrentStmbChatRef()) {
+  const groups = getContext()?.groups;
+  return ref.type === "group" && Array.isArray(groups)
+    ? groups.find(group => String(group?.id) === ref.groupId)
+    : null;
+}
+
+async function loadStoredBranchChatRecord(chatId) {
+  const ref = getCurrentStmbChatRef();
+  if (ref.type === "group") {
+    // 1.14.0 keeps group chat metadata in the group file. Newer hosts
+    // store it in the chat header after migrating the group file.
+    const groups = await readBranchStorageJson("/api/groups/all");
+    const group = Array.isArray(groups) && groups.find(item => String(item?.id) === ref.groupId);
+    if (!group) return null;
+    if (isLegacyBranchGroup(group)) {
+      return { metadata: getGroupChatMetadata(groups, ref.groupId, chatId), group };
+    }
+  } else if (!ref.avatarUrl) {
+    return null;
+  }
+  const records = await readStoredChat({ ...ref, fileName: chatId, chatId });
+  return { metadata: Array.isArray(records) ? records[0]?.chat_metadata : null };
+}
+
+function getComparableLegacyGroup(group) {
+  // SillyTavern 1.14 saves the whole group. Keep the active chat and its
+  // past_metadata entry separate, excluding only computed listing stats.
+  const {
+    date_added, create_date, date_last_chat, chat_size, ...record
+  } = group;
+  // Mirror the host's normalization when loading a group.
+  if (typeof record.id === "number") record.id = String(record.id);
+  if (typeof record.chat_id === "number") record.chat_id = String(record.chat_id);
+  if (Array.isArray(record.chats)) record.chats = record.chats.map(String);
+  record.disabled_members ??= [];
+  record.past_metadata ??= {};
+  record.chat_metadata ??= {};
+  // The scene and manual-group readers fill in defaults on a shared nested object.
+  const markers = record.chat_metadata.STMemoryBooks;
+  if (markers && typeof markers === "object" && !Array.isArray(markers)) {
+    const memberBindings = markers.manualCharacterLorebooks;
+    record.chat_metadata = {
+      ...record.chat_metadata,
+      STMemoryBooks: {
+        sceneStart: null,
+        sceneEnd: null,
+        ...markers,
+        manualCharacterLorebooks: memberBindings && typeof memberBindings === "object" && !Array.isArray(memberBindings)
+          ? memberBindings
+          : {},
+      },
+    };
+  }
+  return record;
+}
+
+function canSaveBranchBindings(parent) {
+  const ref = getCurrentStmbChatRef();
+  if (ref.type !== "group") return true;
+  const group = getCurrentBranchGroup(ref);
+  if (!group) return false;
+  if (!isLegacyBranchGroup(group)) return true;
+  const storedGroup = parent?.group;
+  return !!ref.chatId && String(group.chat_id) === ref.chatId
+    && !!storedGroup && String(storedGroup.id) === ref.groupId
+    && fingerprintRegenerationValue(getComparableLegacyGroup(group))
+      === fingerprintRegenerationValue(getComparableLegacyGroup(storedGroup));
+}
+
+async function readBranchSourceBook(name, previousStored = null) {
+  const unconfirmed = cause => Object.assign(
+    new Error(`Could not confirm the source Memory Book "${name}" in storage.`, { cause }),
+    { code: "STMB_BRANCH_SOURCE_UNCONFIRMED" },
+  );
+  const stored = await readBranchStorageJson("/api/worldinfo/get", { name }).catch(cause => {
+    throw unconfirmed(cause);
+  });
+  const entries = stored?.entries;
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)
+    || Object.values(entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))) {
+    throw unconfirmed();
+  }
+  // The host also returns exactly { entries: {} } for a missing book.
+  if (Object.keys(stored).length === 1 && Object.keys(entries).length === 0) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), PROGRESS_TIMEOUT_MS);
+    try {
+      const exists = await hasStoredChildRollbackBook(name, controller.signal).catch(() => null);
+      if (exists !== true) {
+        const error = new Error(exists === false
+          ? `The source Memory Book "${name}" is missing from storage.`
+          : `Could not verify that the empty source Memory Book "${name}" exists in storage.`);
+        error.code = exists === false ? "STMB_BRANCH_SOURCE_MISSING" : "STMB_BRANCH_SOURCE_UNCONFIRMED";
+        error.bookName = name;
+        error.hasCachedBook = worldInfoCache.has(name);
+        throw error;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  const cached = worldInfoCache.get(name);
+  if (cached) {
+    const current = fingerprintRegenerationValue(cached);
+    // A matching earlier disk read can identify a stale cache on recheck.
+    // On the initial read, a divergence could be an unsaved edit.
+    if (current !== fingerprintRegenerationValue(stored)
+      && (!previousStored || current !== fingerprintRegenerationValue(previousStored))) {
+      const error = new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
+      error.code = "STMB_BRANCH_SOURCE_CONFLICT";
+      throw error;
+    }
+  }
+  return stored;
+}
+
+function accessBranchRetryInTab(action, chatKey, selection, { branchNumber, source } = {}) {
+  // This tab stores only digests of the chat and selections plus a provisional branch number.
+  const digest = value => `${getStringHash(value)}.${getStringHash(value, 1)}`;
+  try {
+    const storage = globalThis.sessionStorage;
+    const key = `STMemoryBooks.branchCopy.retry.v1.${digest(chatKey)}`;
+    if (action === "forget") {
+      storage.removeItem(key);
+      return false;
+    }
+    const expected = digest(selection);
+    const [saved, provisionalNumber, chosenBooks] = (storage.getItem(key) || "").split(":");
+    if (action === "rememberCopy") {
+      storage.setItem(key, `${expected}:${branchNumber}:${digest(source)}`);
+      return true;
+    }
+    if (action === "remember") {
+      if (saved !== expected) storage.setItem(key, expected);
+      return true;
+    }
+    if (saved && saved !== expected) storage.removeItem(key);
+    if (action === "copy") return saved === expected && chosenBooks === digest(source) ? Number(provisionalNumber) : null;
+    return saved === expected;
+  } catch {
+    return false;
+  }
+}
+
 function getBranchLorebookController() {
   if (branchLorebookController) return branchLorebookController;
 
   branchLorebookController = createBranchLorebookController({
     getCurrentChatId,
+    getChatKey: getStmbChatKey,
+    accessBranchRetryInTab,
     getChatMessages: () => chat,
     getMessageCount: () => chat?.length || 0,
-    getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
+    loadChatRecord: loadStoredBranchChatRecord,
+    canSaveBranchBindings,
+    requiresFreshParentForSave: () => isLegacyBranchGroup(getCurrentBranchGroup()),
     getSettings: initializeSettings,
     isGroupChat: () => !!getCurrentMemoryBooksContext()?.isGroupChat,
     isNarratorMode: () => !!getCurrentMemoryBooksContext()?.isNarratorMode,
@@ -694,11 +873,16 @@ function getBranchLorebookController() {
         .map(member => [member.id, member.lorebookName]),
     ),
     getWorldNames: () => world_names || [],
-    loadWorldInfo,
+    loadWorldInfo: readBranchSourceBook,
     saveWorldInfo,
     updateWorldInfoList,
     saveMetadata,
-    getEffectiveLorebookName,
+    getEffectiveLorebookName: ({ deferSelection = false, missingLorebook } = {}) => {
+      const ref = getCurrentStmbChatRef();
+      const group = getCurrentBranchGroup(ref);
+      const legacyGroup = ref.type === "group" && (!group || isLegacyBranchGroup(group));
+      return getEffectiveLorebookName({ deferSelection: deferSelection || legacyGroup, missingLorebook });
+    },
     getLockedLorebookName: () => {
       const resolution = getCurrentManualLorebookResolution({ settings: initializeSettings() });
       return resolution.source === "character-lock" ? resolution.lorebookName : "";
@@ -731,6 +915,7 @@ function getBranchLorebookController() {
     },
     clearNotification: notification => toastr.clear(notification),
     afterSuccess: () => eventSource.emit(MEMORY_TIER_CACHE_REFRESH_EVENT),
+    refreshMemoryCounts: () => refreshMemoryTierMacroCache(),
     afterChildReady: ({ chatId, boundary }) => { void executeChildChatAutoRollback({ chatId, boundary }); },
     logger: console,
   });
@@ -761,6 +946,7 @@ let lorebookRegenerationObserver = null;
 const memoryRollbackDeletionTracker = createMessageDeletionTracker();
 const memoryRollbackChains = new Map();
 const childMemoryRollbackInFlight = new Set();
+const childRollbackIsolationWarnings = new Set();
 let lorebookRegenerationRefreshTimer = null;
 
 function normalizeMemoryBoundaryMode(mode) {
@@ -4473,17 +4659,21 @@ async function showRegenerationVisibilityGuidance(start, end, entryKind = "memor
   }
 }
 
-function getCurrentChatLorebookNames(settings) {
+function getCurrentChatLorebookNames(settings, { forChildRollback = false } = {}) {
   const names = new Set();
   const add = value => {
     const name = String(value || "").trim();
     if (name) names.add(name);
   };
-  add(chat_metadata?.[METADATA_KEY]);
+  const manualMode = settings?.moduleSettings?.manualModeEnabled;
+  if (!forChildRollback || !manualMode) add(chat_metadata?.[METADATA_KEY]);
   const markers = getSceneMarkers() || {};
-  if (settings?.moduleSettings?.manualModeEnabled) {
-    add(getCurrentManualLorebookResolution({ settings, markers }).lorebookName);
+  if (manualMode) {
+    const primary = getCurrentManualLorebookResolution({ settings, markers });
+    if (forChildRollback && primary.source === "character-lock") return null;
+    add(primary.lorebookName);
     const groupSnapshot = createManualGroupLorebookBindingSnapshot(markers);
+    if (forChildRollback && Object.keys(groupSnapshot.locksByMemberKey || {}).length > 0) return null;
     Object.values(groupSnapshot.bindings || {}).forEach(add);
   }
   const context = getCurrentMemoryBooksContext();
@@ -12784,14 +12974,14 @@ function getLorebookDataFingerprint(data) {
   return fingerprintRollbackEntry(data);
 }
 
-async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { skipUnavailable = false } = {}) {
+async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { skipUnavailable = false, fromStorage = false } = {}) {
   const names = Array.from(namesOverride || getCurrentChatLorebookNames(settings))
     .sort((left, right) => left.localeCompare(right));
   const states = [];
   for (const name of names) {
     let data;
     try {
-      data = await loadWorldInfo(name);
+      data = await (fromStorage ? readStoredChildRollbackBook(name) : loadWorldInfo(name));
       if (!data || typeof data !== "object") {
         throw new Error(tr(
           "STMemoryBooks_AutoRollback_LoadFailed",
@@ -12804,11 +12994,13 @@ async function loadMemoryRollbackLorebooks(settings, namesOverride = null, { ski
       console.warn("STMemoryBooks: Skipping unavailable Memory Book during rollback unhide recovery:", name, error);
       continue;
     }
+    const originalFingerprint = getLorebookDataFingerprint(data);
+    if (fromStorage) assertChildRollbackCache(name, originalFingerprint);
     states.push({
       name,
-      data,
+      data: fromStorage ? deepClone(data) : data,
       originalData: deepClone(data),
-      originalFingerprint: getLorebookDataFingerprint(data),
+      originalFingerprint,
     });
   }
   return states;
@@ -12894,19 +13086,490 @@ async function confirmConsolidationRollback(parentItems) {
   return await popup.show() === POPUP_RESULT.AFFIRMATIVE;
 }
 
+function rollbackBookConflict(name) {
+  return new Error(tr(
+    "STMemoryBooks_AutoRollback_Conflict",
+    "Rollback stopped. Some changes may already have been saved. Check Memory Book “{{name}}” and the chat before trying again.",
+    { name },
+  ));
+}
+
+const pendingChildRollbackKey = "STMB_pendingChildRollbackUnhide";
+const completedChildRollbackKey = "STMB_completedChildRollback";
+
+async function verifyChildRollbackChatPrefix(evidence, bookName) {
+  const end = evidence.retainedBoundary - 1;
+  if (end < 0) return null;
+  const identity = getRollbackChatPrefixIdentity(chat, end);
+  if (!evidence.chatPrefix
+    || await fingerprintRollbackChatPrefix(chat, end,
+      { childPlan: true, expected: evidence.chatPrefix }) !== evidence.chatPrefix) {
+    throw rollbackBookConflict(bookName);
+  }
+  return identity;
+}
+
+function assertChildRollbackChatIdentity(boundary, identity, bookName) {
+  if (boundary > 0 && (identity === null || getRollbackChatPrefixIdentity(chat, boundary - 1) !== identity)) {
+    throw rollbackBookConflict(bookName);
+  }
+}
+
+function getChildRollbackMetadata() {
+  const markers = chat_metadata.STMemoryBooks;
+  // Unlike getSceneMarkers(), a checkpoint read must not sync scene ranges.
+  return markers && typeof markers === "object" && !Array.isArray(markers) ? markers : null;
+}
+
+function getChildRollbackCheckpointOrigin(markers) {
+  return {
+    before: Number.isFinite(markers.highestMemoryProcessed) ? markers.highestMemoryProcessed : null,
+    revision: typeof markers.progressRevision === "string" ? markers.progressRevision : "",
+    manuallySet: markers.highestMemoryProcessedManuallySet === true,
+  };
+}
+
+function isChildRollbackCheckpointUpdate(update) {
+  // Legacy records omit the operation. A null operation keeps the checkpoint;
+  // an operation with a null target clears it.
+  return update == null || (typeof update === "object"
+    && (update.before === null || Number.isFinite(update.before))
+    && (update.after === null || (Number.isSafeInteger(update.after) && update.after >= 0))
+    && update.before !== update.after && typeof update.revision === "string");
+}
+
+function applyChildRollbackCheckpoint(update) {
+  if (!update) return false;
+  const current = getChildRollbackMetadata();
+  const { before, revision, manuallySet } = getChildRollbackCheckpointOrigin(current ?? {});
+  if (manuallySet || before !== update.before || revision !== update.revision) return false;
+  const markers = current ?? (chat_metadata.STMemoryBooks = {});
+  invalidatePendingProgress();
+  if (update.after === null) delete markers.highestMemoryProcessed;
+  else markers.highestMemoryProcessed = update.after;
+  delete markers.highestMemoryProcessedManuallySet;
+  return true;
+}
+
+function recordChildRollbackCompletion(chatId, boundary, checkpointUpdate) {
+  applyChildRollbackCheckpoint(checkpointUpdate);
+  const stmbMetadata = getChildRollbackMetadata() ?? (chat_metadata.STMemoryBooks = {});
+  stmbMetadata.autoRollbackForChild = {
+    version: 1,
+    childChatId: chatId,
+    retainedBoundary: boundary,
+    status: "completed",
+    completedAt: new Date().toISOString(),
+  };
+  saveMetadataForCurrentContext();
+}
+
+async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
+  const records = receipts.filter(receipt => Object.hasOwn(receipt, "rollbackPlan"));
+  if (records.length === 0) return null;
+  const plan = records[0].rollbackPlan;
+  if (!plan || plan.parentChatId !== parentChatId || !Number.isSafeInteger(plan.retainedBoundary)
+    || plan.retainedBoundary < 0 || plan.retainedBoundary > boundary
+    || !Array.isArray(plan.ranges) || !Array.isArray(plan.books) || plan.books.length !== states.length
+    || !isChildRollbackCheckpointUpdate(plan.checkpoint)
+    || records.some(receipt => getLorebookDataFingerprint(receipt.rollbackPlan) !== getLorebookDataFingerprint(plan))) {
+    throw rollbackBookConflict(states[0].name);
+  }
+  const chatIdentity = await verifyChildRollbackChatPrefix(plan, states[0].name);
+
+  const books = new Map(plan.books.filter(book => book && typeof book.name === "string")
+    .map(book => [book.name, book]));
+  const applied = new Set();
+  for (const state of states) {
+    const expected = books.get(state.name);
+    if (typeof expected?.before !== "string" || typeof expected.after !== "string") {
+      throw rollbackBookConflict(state.name);
+    }
+    const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey, expected.before);
+    if (!fingerprint || (fingerprint !== expected.before && fingerprint !== expected.after)) {
+      throw rollbackBookConflict(state.name);
+    }
+    if (fingerprint === expected.after && expected.before !== expected.after) applied.add(state.name);
+  }
+  return { plan, books, applied, chatIdentity };
+}
+
+function getChildRollbackCleanupStates(states, pendingStates) {
+  return states.filter(state => pendingStates.includes(state)).map(state => {
+    const data = structuredClone(state.data);
+    delete data[pendingChildRollbackKey];
+    return { ...state, data, originalData: state.data,
+      originalFingerprint: getLorebookDataFingerprint(state.data) };
+  });
+}
+
+function fingerprintChildRollbackPlan(plan) {
+  return fingerprintChildRollbackBook({ plan }, pendingChildRollbackKey);
+}
+
+async function verifyCompletedChildRollbackPlan(states, receipts, completionState) {
+  const { name, data } = completionState;
+  const completed = data[completedChildRollbackKey];
+  const plan = receipts[0]?.rollbackPlan;
+  if (!plan || typeof completed.planFingerprint !== "string"
+    || completed.planFingerprint !== await fingerprintChildRollbackPlan(plan)
+    || plan.retainedBoundary !== completed.retainedBoundary
+    || getLorebookDataFingerprint({ checkpoint: plan.checkpoint ?? null })
+      !== getLorebookDataFingerprint({ checkpoint: completed.checkpoint ?? null })
+    || receipts.some(receipt => !Object.hasOwn(receipt, "rollbackPlan")
+      || getLorebookDataFingerprint({ ranges: receipt.ranges }) !== getLorebookDataFingerprint({ ranges: plan.ranges }))) {
+    throw rollbackBookConflict(name);
+  }
+  // The last cleanup wrote the completion marker after the plan's book
+  // fingerprint was taken. Keep every other stored field in the comparison.
+  const plannedStates = states.map(state => {
+    if (state !== completionState) return state;
+    const plannedData = { ...state.data };
+    delete plannedData[completedChildRollbackKey];
+    return { ...state, data: plannedData };
+  });
+  const resume = await readChildRollbackPlan(plannedStates, receipts, completed.retainedBoundary, completed.parentChatId);
+  for (const state of plannedStates) {
+    const expected = resume.books.get(state.name);
+    if (expected.before !== expected.after && !resume.applied.has(state.name)) throw rollbackBookConflict(state.name);
+  }
+}
+
+async function hasStoredChildRollbackBook(name, signal) {
+  const options = {
+    method: "POST", headers: getRequestHeaders(), cache: "no-store",
+    body: "{}", signal,
+  };
+  const listing = await fetch("/api/worldinfo/list", options);
+  if (listing.ok) {
+    const books = await listing.json();
+    if (!Array.isArray(books)) return null;
+    if (books.some(book => book?.file_id === name)) return true;
+    return books.every(book => typeof book?.file_id === "string") ? false : null;
+  }
+
+  // SillyTavern 1.14 lists filenames in settings instead of the world-info API.
+  if (listing.status !== 404 && listing.status !== 405) return null;
+  const settings = await fetch("/api/settings/get", options);
+  const names = settings.ok ? (await settings.json())?.world_names : null;
+  return Array.isArray(names) && names.every(item => typeof item === "string") ? names.includes(name) : null;
+}
+
+async function readStoredChildRollbackBook(name) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error("Memory Book request timed out."));
+      controller.abort();
+    }, PROGRESS_TIMEOUT_MS);
+  });
+  try {
+    const request = fetch("/api/worldinfo/get", {
+      method: "POST", headers: getRequestHeaders(), cache: "no-cache",
+      body: JSON.stringify({ name }), signal: controller.signal,
+    }).then(async response => {
+      const data = response.ok ? await response.json() : null;
+      const entries = data?.entries;
+      // The host returns this same payload when the named file is absent.
+      if (entries && typeof entries === "object" && !Array.isArray(entries)
+        && Object.keys(data).length === 1 && Object.keys(entries).length === 0
+        && !(await hasStoredChildRollbackBook(name, controller.signal))) return null;
+      return data;
+    });
+    const data = await Promise.race([deadline, request]);
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error(tr(
+        "STMemoryBooks_AutoRollback_LoadFailed",
+        "Memory rollback could not safely load Memory Book {{name}}. Repair or remove the unavailable book, then try again.",
+        { name },
+      ));
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function assertChildRollbackCache(name, ...fingerprints) {
+  const cached = worldInfoCache.get(name);
+  if (cached && !fingerprints.includes(getLorebookDataFingerprint(cached))) throw rollbackBookConflict(name);
+}
+
+async function verifyStoredChildRollbackBook(name, fingerprint) {
+  const stored = await readStoredChildRollbackBook(name);
+  if (getLorebookDataFingerprint(stored) !== fingerprint) throw rollbackBookConflict(name);
+}
+
+function rollbackRecoveryFailure(error, failures) {
+  return new Error(`${error?.message || error} ${tr(
+    "STMemoryBooks_AutoRollback_CompensationFailed",
+    "Rollback recovery also failed for: {{books}}. Restore these Memory Books from backup before continuing.",
+    { books: failures.join(", ") },
+  )}`);
+}
+
+async function saveChildRollbackLorebooks(states, childRollback, {
+  dependentsByBook, canonicalsByBook, verifyStates, assertRetainedChat,
+} = {}) {
+  const attempted = [];
+  const possiblyChanged = new Set();
+  const originalByName = new Map((verifyStates ?? states).map(state => [state.name, state.originalData]));
+  const verifyRequiredCanonicals = async (requiredCanonicals, restored = null) => {
+    for (const [canonicalName, uids] of requiredCanonicals ?? []) {
+      const canonical = await readStoredChildRollbackBook(canonicalName);
+      childRollback.assertIsolation();
+      const original = originalByName.get(canonicalName);
+      if (!hasRollbackCanonicalEntries(canonical, original, uids)) {
+        if (restored?.confirmed) await detachMissingRestoredLinks(restored, requiredCanonicals);
+        throw rollbackBookConflict(canonicalName);
+      }
+    }
+  };
+  const prepareWrite = async (name, fingerprint, { dependents = [], requiredCanonicals = [], restoring } = {}) => {
+    const checkStored = async () => {
+      const stored = await readStoredChildRollbackBook(name);
+      childRollback.assertIsolation();
+      const storedFingerprint = getLorebookDataFingerprint(stored);
+      if (storedFingerprint === fingerprint) return true;
+      if (restoring) {
+        repairOwnCache(restoring, stored);
+        if (storedFingerprint === restoring.originalFingerprint) return false;
+      }
+      throw rollbackBookConflict(name);
+    };
+    childRollback.assertIsolation();
+    if (!(await checkStored())) return false;
+    for (const dependent of dependents) {
+      await verifyStoredChildRollbackBook(dependent.name, dependent.writtenFingerprint);
+      childRollback.assertIsolation();
+    }
+    await childRollback.assertParentIsolation();
+    await verifyRequiredCanonicals(requiredCanonicals);
+    // Remote lookups can overlap an edit to the target. Keep its final storage
+    // read next to the save, with only local checks in between.
+    if (!(await checkStored())) return false;
+    assertChildRollbackCache(name, fingerprint, ...(restoring ? [restoring.originalFingerprint] : []));
+    for (const dependent of dependents) {
+      assertChildRollbackCache(dependent.name, dependent.writtenFingerprint);
+    }
+    for (const [canonicalName, uids] of requiredCanonicals) {
+      const cached = worldInfoCache.get(canonicalName);
+      const original = originalByName.get(canonicalName);
+      if (cached && !hasRollbackCanonicalEntries(cached, original, uids)) throw rollbackBookConflict(canonicalName);
+    }
+    return true;
+  };
+  const write = async attempt => {
+    // Keep the native saver: it cancels pending debounced saves and notifies
+    // other consumers. It can publish to cache before storage confirms.
+    childRollback.writeAttempted = true;
+    await saveWorldInfo(attempt.name, attempt.output, true);
+    await verifyStoredChildRollbackBook(attempt.name, attempt.writtenFingerprint);
+    attempt.confirmed = true;
+    // The host cannot condition the save on the parent's binding. If that
+    // changed during the write, stop before any more writes or recovery.
+    await childRollback.assertParentIsolation();
+  };
+  const repairOwnCache = (attempt, stored) => {
+    // SillyTavern's StructuredCloneMap clones on get. Check the assignment
+    // itself as well as its fingerprint to preserve other local edits.
+    const cached = Map.prototype.get.call(worldInfoCache, attempt.name);
+    if (cached !== attempt.output || getLorebookDataFingerprint(cached) !== attempt.writtenFingerprint) return;
+    if (!stored) {
+      worldInfoCache.delete(attempt.name);
+      void refreshMemoryTierMacroCache();
+      return;
+    }
+    const restored = structuredClone(stored);
+    worldInfoCache.set(attempt.name, restored);
+    void Promise.resolve(eventSource.emit(event_types.WORLDINFO_UPDATED, attempt.name, restored))
+      .catch(error => console.warn("STMemoryBooks: Could not notify listeners of restored Memory Book cache:", error));
+  };
+  // A concurrent deletion can land during a dependent restore. Keep the
+  // memory text, re-read the latest book and detach only our unchanged links.
+  // Both callers still hold the dependent's write lane.
+  const detachMissingRestoredLinks = async (restored, requiredCanonicals) => {
+    await childRollback.assertParentIsolation();
+    const missing = new Map();
+    for (const [name, uids] of requiredCanonicals) {
+      const { entries } = await readStoredChildRollbackBook(name);
+      childRollback.assertIsolation();
+      if (!entries || typeof entries !== "object" || Array.isArray(entries)
+        || Object.values(entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))) return;
+      const present = new Set(Object.entries(entries).map(([key, entry]) => String(entry.uid ?? key)));
+      const absent = new Set([...uids].filter(uid => !present.has(uid)));
+      if (absent.size) missing.set(name, absent);
+    }
+    if (!missing.size) return;
+    const output = await readStoredChildRollbackBook(restored.name);
+    childRollback.assertIsolation();
+    if (!output.entries || typeof output.entries !== "object" || Array.isArray(output.entries)
+      || Object.values(output.entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))
+      || output[pendingChildRollbackKey] || output[completedChildRollbackKey]) return;
+    assertChildRollbackCache(restored.name, restored.writtenFingerprint, getLorebookDataFingerprint(output));
+    let changed = false;
+    for (const [key, entry] of Object.entries(output.entries)) {
+      const target = String(entry?.STMB_canonicalLorebook || "").trim();
+      const uid = String(entry?.STMB_canonicalEntryUid ?? "").trim();
+      if (!missing.get(target)?.has(uid)
+        || getLorebookDataFingerprint(entry) !== getLorebookDataFingerprint(restored.output.entries[key])) continue;
+      delete entry.STMB_canonicalLorebook;
+      delete entry.STMB_canonicalEntryUid;
+      changed = true;
+    }
+    if (!changed) return;
+    assertRetainedChat?.();
+    const repair = { name: restored.name, output, writtenFingerprint: getLorebookDataFingerprint(output) };
+    try {
+      await write(repair);
+    } catch (error) {
+      if (!repair.confirmed) repairOwnCache(repair);
+      throw error;
+    }
+  };
+  const reconcile = async (attempt, requiredCanonicals) => {
+    await withStmbWriteLane({ type: "lorebook", name: attempt.name }, async () => {
+      childRollback.assertIsolation();
+      const stored = await readStoredChildRollbackBook(attempt.name);
+      childRollback.assertIsolation();
+      const fingerprint = getLorebookDataFingerprint(stored);
+      if (fingerprint === attempt.writtenFingerprint) {
+        attempt.confirmed = true;
+        if (requiredCanonicals?.size) {
+          await childRollback.assertParentIsolation();
+          await verifyRequiredCanonicals(requiredCanonicals, attempt);
+        }
+      } else if (fingerprint === attempt.originalFingerprint) repairOwnCache(attempt, stored);
+      else throw rollbackBookConflict(attempt.name);
+    });
+  };
+
+  try {
+    for (const state of states) {
+      await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
+        const output = structuredClone(state.data);
+        const writtenFingerprint = getLorebookDataFingerprint(output);
+        const dependents = Array.from(dependentsByBook?.get(state.name) ?? [], name => {
+          const dependent = attempted.find(item => item.name === name && item.confirmed);
+          if (!dependent) throw rollbackBookConflict(name);
+          return dependent;
+        });
+        await prepareWrite(state.name, state.originalFingerprint, { dependents });
+        assertRetainedChat?.();
+        const attempt = { ...state, output, writtenFingerprint, confirmed: false };
+        attempted.push(attempt);
+        possiblyChanged.add(attempt.name);
+        await write(attempt);
+      });
+    }
+    if (verifyStates) {
+      await childRollback.assertParentIsolation();
+      for (const state of verifyStates) {
+        await verifyStoredChildRollbackBook(state.name, getLorebookDataFingerprint(state.data));
+        childRollback.assertIsolation();
+      }
+      for (const state of verifyStates) {
+        assertChildRollbackCache(state.name, getLorebookDataFingerprint(state.data));
+      }
+    }
+  } catch (error) {
+    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+      for (const attempt of attempted.filter(item => !item.confirmed)) repairOwnCache(attempt);
+      throw error;
+    }
+    const withOriginalCause = isolationError => {
+      isolationError.cause = error;
+      return isolationError;
+    };
+    const unresolved = new Map();
+    const blockDependentRestores = name => {
+      for (const dependent of dependentsByBook?.get(name) ?? []) {
+        if (!unresolved.has(dependent)) unresolved.set(dependent, null);
+      }
+    };
+    // Reconcile ambiguous acknowledgements before restoring any linked book.
+    for (const attempt of attempted.filter(item => !item.confirmed)) {
+      try {
+        await reconcile(attempt);
+        if (!attempt.confirmed) possiblyChanged.delete(attempt.name);
+      } catch (recoveryError) {
+        repairOwnCache(attempt);
+        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw withOriginalCause(recoveryError);
+        unresolved.set(attempt.name, recoveryError);
+      }
+    }
+
+    // Canonicals are visited before their dependents, so a failed restore
+    // blocks that part of the graph without stopping unrelated restores.
+    for (const attempt of attempted.slice().reverse()) {
+      if (!possiblyChanged.has(attempt.name)) continue;
+      if (unresolved.has(attempt.name)) {
+        blockDependentRestores(attempt.name);
+        continue;
+      }
+      const restore = {
+        name: attempt.name, output: structuredClone(attempt.originalData),
+        originalFingerprint: attempt.writtenFingerprint, writtenFingerprint: attempt.originalFingerprint,
+        confirmed: false,
+      };
+      const requiredCanonicals = canonicalsByBook?.get(restore.name);
+      let started = false;
+      try {
+        await withStmbWriteLane({ type: "lorebook", name: restore.name }, async () => {
+          const needsRestore = await prepareWrite(restore.name, restore.originalFingerprint, {
+            restoring: attempt,
+            requiredCanonicals,
+          });
+          if (!needsRestore) return;
+          started = true;
+          await write(restore);
+          // Even if a broken pointer can be detached, the conflict needs review.
+          await verifyRequiredCanonicals(requiredCanonicals, restore);
+        });
+        possiblyChanged.delete(restore.name);
+      } catch (recoveryError) {
+        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+          if (started && !restore.confirmed) repairOwnCache(restore);
+          throw withOriginalCause(recoveryError);
+        }
+        let failure = recoveryError;
+        if (started && !restore.confirmed) {
+          try {
+            await reconcile(restore, requiredCanonicals);
+            if (restore.confirmed) {
+              possiblyChanged.delete(restore.name);
+              continue;
+            }
+          } catch (readError) {
+            if (!restore.confirmed) repairOwnCache(restore);
+            if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw withOriginalCause(readError);
+            failure = readError;
+          }
+        }
+        unresolved.set(restore.name, failure);
+        blockDependentRestores(restore.name);
+      }
+    }
+    if (possiblyChanged.size > 0) {
+      throw rollbackRecoveryFailure(error, Array.from(possiblyChanged, name => {
+        const failure = unresolved.get(name);
+        return failure ? `${name}: ${failure?.message || failure}` : name;
+      }));
+    }
+    throw error;
+  }
+}
+
 async function saveMemoryRollbackLorebooks(changedStates) {
+  const states = changedStates.slice().sort((left, right) => left.name.localeCompare(right.name));
+
   const saved = [];
   try {
-    for (const state of changedStates.slice().sort((left, right) => left.name.localeCompare(right.name))) {
+    for (const state of states) {
       await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
         const fresh = await loadWorldInfo(state.name);
-        if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) {
-          throw new Error(tr(
-            "STMemoryBooks_AutoRollback_Conflict",
-            "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
-            { name: state.name },
-          ));
-        }
+        if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw rollbackBookConflict(state.name);
         await saveWorldInfo(state.name, state.data, true);
       });
       saved.push(state);
@@ -12922,13 +13585,7 @@ async function saveMemoryRollbackLorebooks(changedStates) {
         compensationFailures.push(`${state.name}: ${compensationError?.message || compensationError}`);
       }
     }
-    if (compensationFailures.length > 0) {
-      throw new Error(`${error?.message || error} ${tr(
-        "STMemoryBooks_AutoRollback_CompensationFailed",
-        "Rollback recovery also failed for: {{books}}. Restore these Memory Books from backup before continuing.",
-        { books: compensationFailures.join(", ") },
-      )}`);
-    }
+    if (compensationFailures.length > 0) throw rollbackRecoveryFailure(error, compensationFailures);
     throw error;
   }
 }
@@ -12937,13 +13594,7 @@ async function revalidateMemoryRollbackLorebooks(states) {
   for (const state of states.slice().sort((left, right) => left.name.localeCompare(right.name))) {
     await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
       const fresh = await loadWorldInfo(state.name);
-      if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) {
-        throw new Error(tr(
-          "STMemoryBooks_AutoRollback_Conflict",
-          "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
-          { name: state.name },
-        ));
-      }
+      if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw rollbackBookConflict(state.name);
     });
   }
 }
@@ -13053,8 +13704,53 @@ function queueDeletedMessageRollbackUnhideRecovery(chatKey, chatId) {
   });
 }
 
-async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBoundary = null }) {
+function getVerifiedChildRollbackNames(settings, chatId) {
+  const verifiedNames = getBranchLorebookController().getVerifiedCopyNames(chatId);
+  if (!verifiedNames) return null;
+  const activeNames = getCurrentChatLorebookNames(settings, { forChildRollback: true });
+  if (!activeNames?.size) return null;
+  const names = [...activeNames].sort();
+  return names.every(name => verifiedNames.includes(name)) ? names : null;
+}
+
+function childRollbackIsolationError() {
+  const error = new Error("Branch auto-rollback could not verify independent Memory Book copies.");
+  error.code = "STMB_CHILD_ROLLBACK_ISOLATION";
+  return error;
+}
+
+function warnChildRollbackIsolation(chatKey, writeAttempted = false) {
+  const warningKey = JSON.stringify([chatKey, writeAttempted]);
+  if (childRollbackIsolationWarnings.has(warningKey)) return;
+  childRollbackIsolationWarnings.add(warningKey);
+  if (writeAttempted) {
+    toastr.warning(
+      translate(
+        "Branch/checkpoint auto-rollback stopped after attempting a save. Recovery may still be pending.",
+        "STMemoryBooks_AutoRollbackBranchInterrupted",
+      ),
+      translate("Memory rollback failed", "STMemoryBooks_AutoRollback_Failed"),
+    );
+    return;
+  }
+  toastr.warning(translate(
+    "Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.",
+    "STMemoryBooks_AutoRollbackBranchIsolation",
+  ), "STMemoryBooks");
+}
+
+async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBoundary = null, childRollback = null }) {
   const isChildChatRollback = Number.isInteger(childBoundary) && childBoundary >= 0;
+  const childGuard = isChildChatRollback ? childRollback : null;
+  const copyNames = childGuard?.copyNames;
+  const assertChildIsolation = childGuard?.assertIsolation;
+  if (isChildChatRollback && (!Array.isArray(copyNames) || copyNames.length === 0
+    || typeof assertChildIsolation !== "function" || typeof childGuard.assertParentIsolation !== "function")) {
+    throw childRollbackIsolationError();
+  }
+  assertChildIsolation?.();
+  if (isChildChatRollback && hasCompletedChildRollback(chat_metadata, chatId)) return;
+  const initialChildChatIdentity = childGuard ? getRollbackChatPrefixIdentity(chat, childBoundary - 1) : null;
   const settings = initializeSettings();
   const options = {
     autoRollbackEnabled: settings.moduleSettings?.autoRollbackEnabled === true,
@@ -13073,16 +13769,71 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     && !options.autoRollbackDeleteLastMemory
     && !options.autoRollbackRestorePreviousSidePrompts) return;
 
-  if (isChildChatRollback) {
+  const markers = childGuard ? null : getSceneMarkers() || {};
+  const childCheckpointOrigin = childGuard ? getChildRollbackCheckpointOrigin(getChildRollbackMetadata() ?? {}) : null;
+  const oldCheckpoint = markers?.highestMemoryProcessed;
+  if (!isChildChatRollback && (!Number.isFinite(oldCheckpoint) || deletion.start > oldCheckpoint)) return;
+  const idle = await waitForMemoryRollbackIdle(chatKey);
+  assertChildIsolation?.();
+  if (!idle) return;
+  if (childGuard) await childGuard.assertParentIsolation();
+
+  const states = await loadMemoryRollbackLorebooks(settings, copyNames, { fromStorage: isChildChatRollback });
+  assertChildIsolation?.();
+  if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
+  const pendingUnhideStates = childGuard ? states.filter(state => {
+    const receipt = state.data[pendingChildRollbackKey];
+    return receipt?.version === 1 && receipt.chatId === chatId;
+  }) : [];
+  const pendingReceipts = pendingUnhideStates.map(state => state.data[pendingChildRollbackKey]);
+  if (childGuard) {
+    const completedStates = states.filter(state => {
+      const completed = state.data[completedChildRollbackKey];
+      return completed?.chatKey === chatKey && completed.childChatId === chatId;
+    });
+    if (completedStates.length > 0) {
+      const completionState = completedStates[0];
+      const { name, data } = completionState;
+      const completed = data[completedChildRollbackKey];
+      if (completedStates.length !== 1
+        || completed.version !== 1 || completed.parentChatId !== childGuard.parentChatId
+        || !Number.isSafeInteger(completed.retainedBoundary) || completed.retainedBoundary < 0
+        || completed.retainedBoundary > childBoundary || !isChildRollbackCheckpointUpdate(completed.checkpoint)) {
+        throw rollbackBookConflict(name);
+      }
+      const identity = await verifyChildRollbackChatPrefix(completed, name);
+      const assertRetainedChat = () => {
+        assertChildIsolation();
+        assertChildRollbackChatIdentity(completed.retainedBoundary, identity, name);
+      };
+      if (pendingReceipts.length > 0) {
+        await verifyCompletedChildRollbackPlan(states, pendingReceipts, completionState);
+        const cleanupStates = getChildRollbackCleanupStates(states, pendingUnhideStates);
+        const cleanedByName = new Map(cleanupStates.map(state => [state.name, state]));
+        const verifyStates = states.map(state => cleanedByName.get(state.name) ?? state);
+        await saveChildRollbackLorebooks(cleanupStates, childGuard, { verifyStates, assertRetainedChat });
+      }
+      await childGuard.assertParentIsolation();
+      assertRetainedChat();
+      recordChildRollbackCompletion(chatId, completed.retainedBoundary, completed.checkpoint);
+      refreshMemoryBoundaryUi();
+      await refreshPopupContent();
+      return;
+    }
+  }
+  const resume = childGuard
+    ? await readChildRollbackPlan(states, pendingReceipts, childBoundary, childGuard.parentChatId)
+    : null;
+  assertChildIsolation?.();
+  if (childGuard) {
+    childBoundary = resume?.plan.retainedBoundary ?? childBoundary;
     deletion = { start: childBoundary, end: Number.MAX_SAFE_INTEGER, count: 0, isTail: true };
   }
-  const markers = getSceneMarkers() || {};
-  const oldCheckpoint = markers.highestMemoryProcessed;
-  if (!isChildChatRollback && (!Number.isFinite(oldCheckpoint) || deletion.start > oldCheckpoint)) return;
-  if (!await waitForMemoryRollbackIdle(chatKey)) return;
-
-  const states = await loadMemoryRollbackLorebooks(settings);
-  if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
+  const retainedChatIdentity = resume ? resume.chatIdentity : initialChildChatIdentity;
+  const assertRetainedChildChat = () => {
+    assertChildIsolation();
+    assertChildRollbackChatIdentity(childBoundary, retainedChatIdentity, copyNames[0]);
+  };
   const affectedPreview = states.flatMap(state => {
     const result = collectRollbackMemories(state.data, {
       chatId,
@@ -13137,6 +13888,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   if (options.autoRollbackDeleteLastMemory) {
     const dependencyIssues = [];
     for (const state of states) {
+      if (resume?.applied.has(state.name)) continue;
       const plan = collectConsolidationRollbackPlan(state.data, selectionsByBook.get(state.name));
       consolidationPlans.set(state.name, plan);
       consolidationParents.push(...plan.parents.map(parent => ({ state, parent, plan })));
@@ -13149,11 +13901,14 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
         { details: dependencyIssues.slice(0, 8).join("; ") },
       ));
     }
-    if (!await confirmConsolidationRollback(consolidationParents)
+    const confirmed = await confirmConsolidationRollback(consolidationParents);
+    assertChildIsolation?.();
+    if (!confirmed
       || getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
 
-  await revalidateMemoryRollbackLorebooks(states);
+  if (!childGuard) await revalidateMemoryRollbackLorebooks(states);
+  assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
   const rollbackRanges = states.flatMap(state => Object.entries(state.data?.entries || {})
@@ -13163,7 +13918,10 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     .filter(Boolean))
     .filter((range, index, all) => all.findIndex(candidate =>
       candidate.start === range.start && candidate.end === range.end) === index);
-  if (isChildChatRollback) rollbackRanges.push({ start: childBoundary, end: Number.MAX_SAFE_INTEGER });
+  if (isChildChatRollback) {
+    rollbackRanges.push({ start: childBoundary, end: Number.MAX_SAFE_INTEGER });
+    if (resume) rollbackRanges.push(...resume.plan.ranges);
+  }
   const deletedUnhideRanges = !isChildChatRollback && options.autoRollbackDeleteLastMemory
     ? getDeletedMessageRollbackUnhideRanges(rollbackRanges, deletion, chat.length) : [];
   const deletedUnhideFingerprint = deletedUnhideRanges.length > 0
@@ -13176,6 +13934,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   let legacySidePrompts = 0;
   if (options.autoRollbackRestorePreviousSidePrompts) {
     for (const state of states) {
+      if (resume?.applied.has(state.name)) continue;
       const plan = planSidePromptRestorations(state.data, { chatId, rollbackRanges });
       legacySidePrompts += plan.legacy.length;
       for (const item of plan.restorable) {
@@ -13184,11 +13943,14 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
         else if (result.reason === "entry-changed") skippedChangedSidePrompts++;
       }
     }
-    for (const state of states) reconcileSidePromptHistoryStates(state.data);
+    for (const state of states) {
+      if (!resume?.applied.has(state.name)) reconcileSidePromptHistoryStates(state.data);
+    }
   }
 
   const affectedOnlyMiddle = !deletion.isTail && scope === ROLLBACK_SCOPE_AFFECTED;
   for (const state of states) {
+    if (resume?.applied.has(state.name)) continue;
     applyLorebookRollback(state.data, {
       selectedMemoryUids: options.autoRollbackDeleteLastMemory
         ? selectionsByBook.get(state.name)
@@ -13202,21 +13964,62 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     });
   }
 
-  const changedStates = states.filter(state =>
+  let changedStates = states.filter(state =>
     getLorebookDataFingerprint(state.data) !== state.originalFingerprint);
-  // Keep recovery data in the same write as the deletions it describes. Chat
-  // metadata saves are debounced and cannot provide that guarantee.
-  const pendingUnhideKey = "STMB_pendingChildRollbackUnhide";
-  const pendingUnhideStates = isChildChatRollback ? states.filter(state =>
-    state.data[pendingUnhideKey]?.version === 1
-      && state.data[pendingUnhideKey].chatId === chatId) : [];
-  const unhideRanges = isChildChatRollback ? getChildRollbackUnhideRanges([
-    ...pendingUnhideStates.flatMap(state => state.data[pendingUnhideKey].ranges),
-    ...(options.autoRollbackDeleteLastMemory ? rollbackRanges : []),
-  ], childBoundary) : [];
-  if (unhideRanges.length > 0) {
+  let childSaveChecks;
+  let checkpointUpdate = null;
+  if (childGuard) {
+    const { ordered, dependentsByBook, canonicalsByBook, issues } = orderLinkedRollbackWrites(states, changedStates);
+    if (issues.length > 0) throw new Error(issues.join("; "));
+    changedStates = ordered;
+    childSaveChecks = { dependentsByBook, canonicalsByBook, verifyStates: states, assertRetainedChat: assertRetainedChildChat };
+    if (resume && Object.hasOwn(resume.plan, "checkpoint")) {
+      checkpointUpdate = resume.plan.checkpoint;
+    } else if (options.autoRollbackUpdateLastProcessed && !childCheckpointOrigin.manuallySet) {
+      const { before, revision } = childCheckpointOrigin;
+      const after = computeRollbackCheckpoint(states, chatId, selectionsByBook);
+      if (before !== after) checkpointUpdate = { before, after, revision };
+      if (!isChildRollbackCheckpointUpdate(checkpointUpdate)) throw rollbackBookConflict(copyNames[0]);
+    }
+  }
+  const unhideRanges = childGuard ? getChildRollbackUnhideRanges(
+    resume?.plan.ranges ?? [
+      ...pendingReceipts.flatMap(receipt => receipt.ranges || []),
+      ...(options.autoRollbackDeleteLastMemory ? rollbackRanges : []),
+    ],
+    childBoundary,
+  ) : [];
+  // A plan travels with each changed book, even if no messages need unhiding.
+  // On reopen it permits only the exact before/after content already planned.
+  let rollbackPlan = null;
+  if (childGuard && (resume || changedStates.length > 0)) {
+    assertRetainedChildChat();
+    rollbackPlan = resume?.plan ?? {
+      retainedBoundary: childBoundary,
+      parentChatId: childGuard.parentChatId,
+      ranges: unhideRanges,
+      checkpoint: checkpointUpdate,
+      chatPrefix: childBoundary > 0
+        ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1, { childPlan: true }) : null,
+      books: await Promise.all(states.map(async state => ({
+        name: state.name,
+        before: await fingerprintChildRollbackBook(state.originalData, pendingChildRollbackKey),
+        after: await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey),
+      }))),
+    };
+    if (childBoundary > 0 && !rollbackPlan.chatPrefix) throw rollbackBookConflict(states[0].name);
+    if (resume) {
+      for (const state of states) {
+        const expected = resume.books.get(state.name).after;
+        const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey, expected);
+        if (!fingerprint || fingerprint !== expected) {
+          throw rollbackBookConflict(state.name);
+        }
+      }
+    }
+    assertRetainedChildChat();
     for (const state of changedStates) {
-      state.data[pendingUnhideKey] = { version: 1, chatId, ranges: unhideRanges };
+      state.data[pendingChildRollbackKey] = { version: 1, chatId, ranges: unhideRanges, rollbackPlan };
       if (!pendingUnhideStates.includes(state)) pendingUnhideStates.push(state);
     }
   }
@@ -13225,11 +14028,15 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
       prefixEnd: deletedUnhideRanges.at(-1).end, fingerprint: deletedUnhideFingerprint };
     for (const state of changedStates) state.data[pendingDeletedUnhideKey] = record;
   }
-  await saveMemoryRollbackLorebooks(changedStates);
+  if (childGuard) await saveChildRollbackLorebooks(changedStates, childGuard, childSaveChecks);
+  else await saveMemoryRollbackLorebooks(changedStates);
+  if (childGuard) assertRetainedChildChat();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
 
   // Match the saved rollback before unhide replay can fail or switch chats.
-  if (options.autoRollbackUpdateLastProcessed) {
+  if (childGuard) {
+    if (applyChildRollbackCheckpoint(checkpointUpdate)) saveMetadataForCurrentContext();
+  } else if (options.autoRollbackUpdateLastProcessed) {
     invalidatePendingProgress();
     const checkpoint = computeRollbackCheckpoint(states, chatId, selectionsByBook);
     if (checkpoint === null) delete markers.highestMemoryProcessed;
@@ -13244,19 +14051,27 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
 
   for (const range of unhideRanges) {
+    assertRetainedChildChat();
     await executeSlashCommands(`/unhide ${range.start}-${range.end}`);
+    assertRetainedChildChat();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
   // Replay the whole receipt after interruption: /unhide is idempotent. Only
   // discard receipts once every range has run in the intended chat.
   if (pendingUnhideStates.length > 0) {
-    const cleanupStates = pendingUnhideStates.map(state => {
-      const data = structuredClone(state.data);
-      delete data[pendingUnhideKey];
-      return { ...state, data, originalData: state.data,
-        originalFingerprint: getLorebookDataFingerprint(state.data) };
-    });
-    await saveMemoryRollbackLorebooks(cleanupStates);
+    const chatPrefix = childBoundary > 0
+      ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1, { childPlan: true }) : null;
+    const planFingerprint = rollbackPlan ? await fingerprintChildRollbackPlan(rollbackPlan) : null;
+    assertRetainedChildChat();
+    const cleanupStates = getChildRollbackCleanupStates(states, pendingUnhideStates);
+    // Keep the checkpoint intent in the last cleanup write so a later open
+    // can finish saving chat metadata without repeating any book or chat work.
+    cleanupStates.at(-1).data[completedChildRollbackKey] = {
+      version: 1, chatKey, childChatId: chatId, parentChatId: childGuard.parentChatId,
+      retainedBoundary: childBoundary, chatPrefix, checkpoint: checkpointUpdate, planFingerprint,
+    };
+    await saveChildRollbackLorebooks(cleanupStates, childGuard, { assertRetainedChat: assertRetainedChildChat });
+    assertRetainedChildChat();
     if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
   }
 
@@ -13270,17 +14085,9 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     }
   }
   if (isChildChatRollback) {
-    const stmbMetadata = chat_metadata.STMemoryBooks && typeof chat_metadata.STMemoryBooks === "object"
-      ? chat_metadata.STMemoryBooks
-      : (chat_metadata.STMemoryBooks = {});
-    stmbMetadata.autoRollbackForChild = {
-      version: 1,
-      childChatId: chatId,
-      retainedBoundary: childBoundary,
-      status: "completed",
-      completedAt: new Date().toISOString(),
-    };
-    saveMetadataForCurrentContext();
+    await childGuard.assertParentIsolation();
+    assertRetainedChildChat();
+    recordChildRollbackCompletion(chatId, childBoundary, checkpointUpdate);
   }
   eventSource.emit(MEMORY_TIER_CACHE_REFRESH_EVENT);
   refreshMemoryBoundaryUi();
@@ -13315,33 +14122,61 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
   const settings = initializeSettings();
   if (settings.moduleSettings?.autoRollbackEnabled !== true
     || settings.moduleSettings?.autoRollbackApplyToBranches !== true) return;
-  const stmbMetadata = chat_metadata?.STMemoryBooks;
-  const branchMarker = stmbMetadata?.branchLorebookCopies;
-  if (!getBranchLorebookController().hasVerifiedCopies(chatId)) {
-    toastr.warning(translate(
-      "Branch/checkpoint auto-rollback was skipped because independent copies of every active Memory Book could not be verified.",
-      "STMemoryBooks_AutoRollbackBranchIsolation",
-    ), "STMemoryBooks");
+  const metadata = chat_metadata;
+  if (hasCompletedChildRollback(metadata, chatId)) return;
+  const parentChatId = String(metadata?.main_chat || "").trim();
+  const chatKey = getStmbChatKey();
+  const copyNames = getVerifiedChildRollbackNames(settings, chatId);
+  if (!copyNames || !parentChatId || parentChatId === chatId || getMemoryRollbackChatId() !== chatId
+    || !Number.isInteger(boundary) || boundary < 0) {
+    warnChildRollbackIsolation(chatKey);
     return;
   }
-  const prior = stmbMetadata.autoRollbackForChild;
-  if (prior?.version === 1 && prior.status === "completed"
-    && String(prior.childChatId || "") === String(chatId || "")) return;
 
-  const chatKey = getStmbChatKey();
   const runKey = JSON.stringify([chatKey, chatId, boundary]);
   if (childMemoryRollbackInFlight.has(runKey)) return;
   childMemoryRollbackInFlight.add(runKey);
+  const copySignature = JSON.stringify(copyNames);
+  const childRollback = {
+    copyNames,
+    parentChatId,
+    writeAttempted: false,
+    assertIsolation() {
+      if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId || chat_metadata !== metadata
+        || String(chat_metadata?.main_chat || "").trim() !== parentChatId) throw childRollbackIsolationError();
+      const liveSettings = initializeSettings();
+      if (liveSettings.moduleSettings?.autoRollbackEnabled !== true
+        || liveSettings.moduleSettings?.autoRollbackApplyToBranches !== true
+        || liveSettings.moduleSettings?.copyMemoryBooksOnBranch === false
+        || JSON.stringify(getVerifiedChildRollbackNames(liveSettings, chatId)) !== copySignature) {
+        throw childRollbackIsolationError();
+      }
+    },
+    async assertParentIsolation() {
+      this.assertIsolation();
+      const separate = await getBranchLorebookController().verifyParentIsolation(parentChatId, copyNames);
+      this.assertIsolation();
+      if (!separate) throw childRollbackIsolationError();
+    },
+  };
   const previous = memoryRollbackChains.get(chatKey) || Promise.resolve();
   const current = previous.catch(() => {}).then(() => executeMemoryAutoRollback({
     chatKey,
     chatId,
     childBoundary: boundary,
+    childRollback,
   }));
   memoryRollbackChains.set(chatKey, current);
   try {
     await current;
+    childRollbackIsolationWarnings.delete(JSON.stringify([chatKey, false]));
+    childRollbackIsolationWarnings.delete(JSON.stringify([chatKey, true]));
   } catch (error) {
+    if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+      if (error.cause) console.error("STMemoryBooks: Branch/checkpoint rollback recovery lost isolation after a save error:", error);
+      warnChildRollbackIsolation(chatKey, childRollback.writeAttempted);
+      return;
+    }
     console.error("STMemoryBooks: Branch/checkpoint auto-rollback failed:", error);
     toastr.error(error?.message || String(error), translate("Memory rollback failed", "STMemoryBooks_AutoRollback_Failed"), {
       timeOut: 0,

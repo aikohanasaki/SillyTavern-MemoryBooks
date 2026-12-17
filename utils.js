@@ -377,9 +377,10 @@ export function getCurrentManualLorebookResolution(options = {}) {
  * If a manual lorebook already exists, it returns that lorebook without prompting.
  * For "change" operations that should always show a selection popup, use showLorebookSelectionPopup() instead.
  *
+ * @param {{deferSelection?: boolean, missingLorebook?: string}} [options] Allow a deferred choice and exclude a confirmed deletion.
  * @returns {Promise<string|null>} The name of the effective lorebook, or null if none is available/selected.
  */
-export async function getEffectiveLorebookName() {
+export async function getEffectiveLorebookName({ deferSelection = false, missingLorebook } = {}) {
     const settings = extension_settings.STMemoryBooks;
     
     // This helper keeps its legacy behavior on purpose. Passive read paths still
@@ -394,9 +395,11 @@ export async function getEffectiveLorebookName() {
     // Manual mode is ON. A solo character lock overrides this chat's manual selection.
     const stmbData = getSceneMarkers() || {}; // This function already gets the right metadata object
     const resolution = getCurrentManualLorebookResolution({ settings, markers: stmbData });
+    // A different tab can delete a book while this tab still lists it.
+    const available = missingLorebook ? world_names.filter(name => name !== missingLorebook) : world_names;
     if (resolution.lorebookName) {
         // Ensure the designated lorebook still exists
-        if (world_names.includes(resolution.lorebookName)) {
+        if (available.includes(resolution.lorebookName)) {
             return resolution.lorebookName;
         } else if (resolution.source === 'character-lock') {
             toastr.error(tr(
@@ -407,12 +410,12 @@ export async function getEffectiveLorebookName() {
             return null;
         } else {
             toastr.error(`The designated manual lorebook "${resolution.lorebookName}" no longer exists. Please select a new one.`);
-            delete stmbData.manualLorebook; // Clear the invalid entry
+            if (!deferSelection) delete stmbData.manualLorebook;
         }
     }
 
     // No manual lorebook is set. We need to ask the user.
-    const lorebookOptions = world_names.map(name => `<option value="${name}">${name}</option>`).join('');
+    const lorebookOptions = available.map(name => `<option value="${name}">${name}</option>`).join('');
     
     if (lorebookOptions.length === 0) {
         toastr.error('No lorebooks found to select from.', 'STMemoryBooks');
@@ -434,6 +437,7 @@ export async function getEffectiveLorebookName() {
 
     if (result === POPUP_RESULT.AFFIRMATIVE) {
         const selectedLorebook = popup.dlg.querySelector('#stmb-manual-lorebook-select').value;
+        if (deferSelection) return selectedLorebook;
         
         // Save the selection to the chat's metadata
         stmbData.manualLorebook = selectedLorebook;

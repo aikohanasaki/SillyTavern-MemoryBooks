@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "La copie du Memory Book « {{name}} » n’a pas été créée.",
   "STMemoryBooks_BranchCopyWorking": "Copie des Memory Books de la branche en cours. Ne changez pas de chat avant la fin de l’opération.",
   "STMemoryBooks_BranchCopyChatChanged": "La copie des Memory Books de la branche a été interrompue, car le chat actif a changé.",
+  "STMemoryBooks_BranchCopySourceConflict": "La copie de la branche a été mise en pause, car le Memory Book de cet onglet diffère de la version enregistrée. Copiez vos modifications non enregistrées dans un endroit sûr avant de recharger cette page, puis réessayez.",
   "STMemoryBooks_LorebookNameTemplate": "Modèle de nom du Lorebook :",
   "STMemoryBooks_LorebookNameTemplateDesc": "Modèle pour les noms de lorebooks créés. Supporte les variables {{char}}, {{user}}, {{chat}}.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "À l’ouverture d’une branche ou d’un point de contrôle, les Memories après les messages conservés sont restaurées. Des copies indépendantes des Memory Books sont nécessaires."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "La restauration automatique de cette branche ou de ce point de contrôle a été ignorée, car la copie des Memory Books est désactivée."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "La restauration automatique de la branche ou du point de contrôle a été ignorée, car les copies indépendantes de tous les Memory Books actifs n’ont pas pu être vérifiées."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "La restauration automatique de la branche ou du point de contrôle s’est arrêtée après une tentative d’enregistrement. La récupération est peut-être encore en attente."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "La restauration des Memory Books de cette branche est inachevée. Rétablissez les associations d’origine des Memory Books pour reprendre la récupération."
   ,"STMemoryBooks_AutoRollbackDesc": "Lorsque des messages supprimés invalident des Mémoires déjà traitées, applique les actions de restauration sélectionnées. La suppression de Mémoires ou de consolidations est irréversible."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "Mettre à jour l’ID du dernier message traité"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Supprimer la dernière Mémoire"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Supprimer les consolidations dépendantes ?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "La restauration exige la suppression des consolidations suivantes et la réactivation de leurs sources directes existantes. La suppression de Mémoires est irréversible."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Supprimer et restaurer"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Le Memory Book {{name}} a changé pendant la préparation de la restauration. Aucune autre modification n’a été effectuée."
+  ,"STMemoryBooks_AutoRollback_Conflict": "La restauration s’est arrêtée. Certaines modifications ont peut-être déjà été enregistrées. Vérifiez le Memory Book « {{name}} » et la discussion avant de réessayer."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "La récupération de la restauration a aussi échoué pour : {{books}}. Restaurez ces Memory Books depuis une sauvegarde avant de continuer."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "La restauration a trouvé des Mémoires sans métadonnées de chat/plage suffisantes : {{entries}}. Réparez leurs métadonnées STMB_chatId, STMB_start et STMB_end avant de réessayer."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "La restauration a trouvé des copies de Mémoire liées incomplètes : {{details}}. Réparez les métadonnées canoniques/de liaison avant de réessayer."

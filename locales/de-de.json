@@ -349,6 +349,7 @@
   "STMemoryBooks_BranchCopyCreateFailed": "Die Memory-Book-Kopie „{{name}}“ wurde nicht erstellt.",
   "STMemoryBooks_BranchCopyWorking": "Memory Books für den Zweig werden kopiert. Bitte wechseln Sie den Chat nicht, bis dieser Vorgang abgeschlossen ist.",
   "STMemoryBooks_BranchCopyChatChanged": "Das Kopieren der Memory Books für den Zweig wurde abgebrochen, weil der aktive Chat gewechselt wurde.",
+  "STMemoryBooks_BranchCopySourceConflict": "Das Kopieren des Zweigs wurde pausiert, weil das Memory Book in diesem Tab von der gespeicherten Version abweicht. Kopieren Sie nicht gespeicherte Änderungen an einen sicheren Ort, bevor Sie diese Seite neu laden. Versuchen Sie es dann erneut.",
   "STMemoryBooks_LorebookNameTemplate": "Lorebook-Namensvorlage:",
   "STMemoryBooks_LorebookNameTemplateDesc": "Vorlage für automatisch erstellte Lorebook-Namen. Unterstützt {{char}}, {{user}}, {{chat}} Platzhalter.",
   "STMemoryBooks_LorebookNameTemplatePlaceholder": "LTM - {{char}} - {{chat}}",
@@ -1524,6 +1525,8 @@
   ,"STMemoryBooks_AutoRollbackBranchesDesc": "Beim Öffnen eines Zweigs oder Checkpoints werden Memories außerhalb der enthaltenen Nachrichten zurückgesetzt. Dafür sind unabhängige Memory-Book-Kopien erforderlich."
   ,"STMemoryBooks_AutoRollbackBranchCopyDisabled": "Auto-Rollback für diesen Zweig oder Checkpoint wurde übersprungen, weil das Kopieren von Memory Books deaktiviert ist."
   ,"STMemoryBooks_AutoRollbackBranchIsolation": "Auto-Rollback für Zweig/Checkpoint wurde übersprungen, weil unabhängige Kopien aller aktiven Memory Books nicht bestätigt werden konnten."
+  ,"STMemoryBooks_AutoRollbackBranchInterrupted": "Das automatische Rollback für den Zweig oder Checkpoint wurde nach einem Speicherversuch gestoppt. Die Wiederherstellung steht möglicherweise noch aus."
+  ,"STMemoryBooks_BranchCopyRestoreRollbackBindings": "Für diesen Zweig ist ein Memory-Book-Rollback noch nicht abgeschlossen. Stellen Sie die ursprünglichen Memory-Book-Zuordnungen wieder her, um die Wiederherstellung fortzusetzen."
   ,"STMemoryBooks_AutoRollbackDesc": "Wenn gelöschte Nachrichten bereits verarbeitete Memories ungültig machen, werden die ausgewählten Rollback-Aktionen ausgeführt. Das Löschen von Memories oder Konsolidierungen kann nicht rückgängig gemacht werden."
   ,"STMemoryBooks_AutoRollbackUpdateLastProcessed": "ID der zuletzt verarbeiteten Nachricht aktualisieren"
   ,"STMemoryBooks_AutoRollbackDeleteLastMemory": "Letzte Memory löschen"
@@ -1540,7 +1543,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Abhängige Konsolidierungen löschen?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Das Rollback erfordert das Löschen der folgenden Konsolidierungen und die Reaktivierung ihrer vorhandenen direkten Quellen. Das Löschen von Memories kann nicht rückgängig gemacht werden."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Löschen und zurücksetzen"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} wurde während der Rollback-Vorbereitung geändert. Es wurden keine weiteren Änderungen vorgenommen."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Das Rollback wurde gestoppt. Einige Änderungen wurden möglicherweise bereits gespeichert. Prüfe das Memory Book „{{name}}“ und den Chat, bevor du es erneut versuchst."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Die Rollback-Wiederherstellung ist auch für folgende Bücher fehlgeschlagen: {{books}}. Stelle diese Memory Books aus einer Sicherung wieder her, bevor du fortfährst."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Das Rollback hat Memories ohne ausreichende Chat-/Bereichsmetadaten gefunden: {{entries}}. Repariere deren STMB_chatId-, STMB_start- und STMB_end-Metadaten und versuche es erneut."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Das Rollback hat unvollständige verknüpfte Memory-Kopien gefunden: {{details}}. Repariere die kanonischen/Verknüpfungsmetadaten und versuche es erneut."
