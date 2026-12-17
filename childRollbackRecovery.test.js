@@ -1405,6 +1405,20 @@ test('resume rechecks the saved retained prefix after book verification', async 
 
 const completedKey = 'STMB_completedChildRollback';
 
+test('a changed message during the last parent check prevents the chat completion marker', async () => {
+    const state = harness();
+    let checksAfterCleanup = 0;
+    state.beforeParentCheck = () => {
+        if (state.disk[completedKey] && ++checksAfterCleanup === 2) state.messages[5].swipe_id = 1;
+    };
+    await state.run();
+    assert.equal(checksAfterCleanup, 2);
+    assert.equal(state.disk[completedKey].retainedBoundary, 37);
+    assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
+
 for (const interruption of ['final parent lookup fails', 'debounced marker is lost']) {
     test(`${interruption} after cleanup, then recovery finishes only the original completion marker`, async () => {
         const state = await openInterruptedBooks();

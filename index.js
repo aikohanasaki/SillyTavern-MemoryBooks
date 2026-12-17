@@ -13883,7 +13883,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   }
   if (isChildChatRollback) {
     await childGuard.assertParentIsolation();
-    assertChildIsolation();
+    assertRetainedChildChat();
     recordChildRollbackCompletion(chatId, childBoundary);
   }
   eventSource.emit(MEMORY_TIER_CACHE_REFRESH_EVENT);
