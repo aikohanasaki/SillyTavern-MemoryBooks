@@ -777,22 +777,17 @@ function canSaveBranchBindings(parent) {
 }
 
 async function readBranchSourceBook(name, previousStored = null) {
-  const stored = await readBranchStorageJson("/api/worldinfo/get", { name });
+  const unconfirmed = cause => Object.assign(
+    new Error(`Could not confirm the source Memory Book "${name}" in storage.`, { cause }),
+    { code: "STMB_BRANCH_SOURCE_UNCONFIRMED" },
+  );
+  const stored = await readBranchStorageJson("/api/worldinfo/get", { name }).catch(cause => {
+    throw unconfirmed(cause);
+  });
   const entries = stored?.entries;
-  if (!entries || typeof entries !== "object" || Array.isArray(entries)) {
-    throw new Error(`Could not confirm the source Memory Book "${name}" in storage.`);
-  }
-  const cached = worldInfoCache.get(name);
-  if (cached) {
-    const current = fingerprintRegenerationValue(cached);
-    // A matching earlier disk read can identify a stale cache on recheck.
-    // On the initial read, a divergence could be an unsaved edit.
-    if (current !== fingerprintRegenerationValue(stored)
-      && (!previousStored || current !== fingerprintRegenerationValue(previousStored))) {
-      const error = new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
-      error.code = "STMB_BRANCH_SOURCE_CONFLICT";
-      throw error;
-    }
+  if (!entries || typeof entries !== "object" || Array.isArray(entries)
+    || Object.values(entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))) {
+    throw unconfirmed();
   }
   // The host also returns exactly { entries: {} } for a missing book.
   if (Object.keys(stored).length === 1 && Object.keys(entries).length === 0) {
@@ -804,11 +799,24 @@ async function readBranchSourceBook(name, previousStored = null) {
         const error = new Error(exists === false
           ? `The source Memory Book "${name}" is missing from storage.`
           : `Could not verify that the empty source Memory Book "${name}" exists in storage.`);
-        error.code = "STMB_BRANCH_SOURCE_UNCONFIRMED";
+        error.code = exists === false ? "STMB_BRANCH_SOURCE_MISSING" : "STMB_BRANCH_SOURCE_UNCONFIRMED";
+        error.bookName = name;
         throw error;
       }
     } finally {
       clearTimeout(timeout);
+    }
+  }
+  const cached = worldInfoCache.get(name);
+  if (cached) {
+    const current = fingerprintRegenerationValue(cached);
+    // A matching earlier disk read can identify a stale cache on recheck.
+    // On the initial read, a divergence could be an unsaved edit.
+    if (current !== fingerprintRegenerationValue(stored)
+      && (!previousStored || current !== fingerprintRegenerationValue(previousStored))) {
+      const error = new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
+      error.code = "STMB_BRANCH_SOURCE_CONFLICT";
+      throw error;
     }
   }
   return stored;

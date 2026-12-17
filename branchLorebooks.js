@@ -654,9 +654,8 @@ export function createBranchLorebookController(dependencies) {
             };
             const deferBranch = error => {
                 rememberBranchRetry();
-                if (error?.code === 'STMB_BRANCH_SOURCE_CONFLICT') {
-                    deps.accessBranchRetryInTab?.('remember', chatKey, expectedSelection);
-                }
+                // A reload restores the original selection, not any tentative binding.
+                deps.accessBranchRetryInTab?.('remember', chatKey, initialSelection);
                 warnUnconfirmedBranchSave(error);
             };
             let parent = null;
@@ -832,7 +831,9 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 if (!stillSameSelection()) return;
-                if (recheckingSource || ['STMB_BRANCH_SOURCE_CONFLICT', 'STMB_BRANCH_SOURCE_UNCONFIRMED'].includes(error?.code)) {
+                if (recheckingSource || [
+                    'STMB_BRANCH_SOURCE_CONFLICT', 'STMB_BRANCH_SOURCE_UNCONFIRMED', 'STMB_BRANCH_SOURCE_MISSING',
+                ].includes(error?.code)) {
                     deferBranch(error);
                     return;
                 }

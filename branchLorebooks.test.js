@@ -1712,9 +1712,10 @@ test('accepts genuinely empty books on fresh reads and rechecks through the host
 
 test('distinguishes a missing source from a storage listing it cannot confirm', async () => {
     const storedBook = { entries: {} };
-    const missing = createBranchStorageFixture({ storedBook, bookListing: [] });
+    const cachedBook = { entries: { 1: { content: 'Local copy' } } };
+    const missing = createBranchStorageFixture({ cachedBook, storedBook, bookListing: [] });
     await assert.rejects(missing.readBranchSourceBook('Own Book'), {
-        code: 'STMB_BRANCH_SOURCE_UNCONFIRMED', message: /missing from storage/,
+        code: 'STMB_BRANCH_SOURCE_MISSING', bookName: 'Own Book', message: /missing from storage/,
     });
     const unsupported = createBranchStorageFixture({ storedBook, listStatus: 405, settingsListing: {} });
     await assert.rejects(unsupported.readBranchSourceBook('Own Book'), {
@@ -1789,6 +1790,102 @@ function createRetryTab() {
         },
     };
 }
+
+const temporarySourceFailures = {
+    'HTTP 503': () => ({ ok: false, status: 503 }),
+    'network failure': () => { throw new TypeError('Connection unavailable'); },
+    'request timeout': ({ signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    }),
+    'invalid JSON': () => ({ ok: true, json: async () => { throw new SyntaxError('Invalid JSON'); } }),
+    'malformed book': () => ({ ok: true, json: async () => ({ entries: { 1: null } }) }),
+};
+
+for (const [scenario, fail] of Object.entries(temporarySourceFailures)) {
+    test(`the first source read preserves an existing branch and its retry after ${scenario}`, async () => {
+        const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved' } } };
+        const tab = createRetryTab();
+        let unavailable = true;
+        const openPage = initialize => {
+            const fixture = createBranchStorageFixture({
+                cachedBook: scenario === 'malformed book' ? undefined : storedBook,
+                getSessionStorage: () => tab.storage,
+                response: request => unavailable ? fail(request) : { ok: true, json: async () => storedBook },
+            });
+            return createHarness({
+                parentMetadata: {}, worlds: { 'Own Book': storedBook }, initialize,
+                loadWorldInfo: name => fixture.readBranchSourceBook(name),
+                accessBranchRetryInTab: fixture.accessBranchRetryInTab,
+            });
+        };
+        const branch = 'Old Branch';
+        const saved = {
+            main_chat: 'Parent', world_info: 'Own Book',
+            STMemoryBooks: { [BRANCH_LOREBOOK_METADATA_KEY]: { status: 'failed', branchChatId: branch, version: 1 } },
+        };
+        const first = openPage(true);
+        first.switchChat(branch, structuredClone(saved));
+        await first.controller.handleChatChanged(branch);
+        assert.deepEqual(first.state.metadata, saved);
+        assert.equal(first.metadataSaveCount, 0);
+        assert.deepEqual([...first.books.keys()], ['Own Book']);
+        assert.equal(first.childReadyCount, 0);
+        assert.equal(tab.values.size, 1);
+
+        unavailable = false;
+        const refreshed = openPage(false);
+        refreshed.switchChat(branch, structuredClone(saved));
+        await refreshed.controller.initialize();
+        assert.equal(refreshed.state.metadata.world_info, 'Own Book Branch 1');
+        assert.equal(refreshed.metadataSaveCount, 1);
+        assert.equal(tab.values.size, 0);
+    });
+}
+
+test('reloading a stale legacy group retries a copy with branch rollback disabled', async () => {
+    const branch = 'Parent - Branch #1';
+    const storedBook = { entries: { 1: { STMB_chatId: 'Parent' } } };
+    const tab = createRetryTab();
+    const stored = {
+        id: '4', chat_id: branch, chats: ['Parent', branch, 'Other'],
+        chat_metadata: { main_chat: 'Parent', world_info: 'Own Book' },
+        past_metadata: { Parent: { world_info: 'Own Book' }, Other: { world_info: 'Updated' } },
+    };
+    const openPage = (local, initialize) => {
+        const fixture = createBranchStorageFixture({
+            localGroups: [local], groupsOnDisk: [stored], storedBook, getSessionStorage: () => tab.storage,
+            chatRef: { type: 'group', groupId: '4', chatId: branch },
+        });
+        return createHarness({
+            parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
+            autoRollback: false, initialize, isGroup: true,
+            loadWorldInfo: name => fixture.readBranchSourceBook(name),
+            reloadWorldInfo: fixture.readBranchSourceBook,
+            loadChatRecord: fixture.loadStoredBranchChatRecord,
+            canSaveBranchBindings: fixture.canSaveBranchBindings,
+            requiresFreshParentForSave: () => true,
+            accessBranchRetryInTab: fixture.accessBranchRetryInTab,
+        });
+    };
+    const staleGroup = structuredClone(stored);
+    staleGroup.past_metadata.Other.world_info = 'Stale';
+    const stale = openPage(staleGroup, true);
+    stale.setBranch();
+    await stale.controller.handleChatChanged(branch);
+    assert.deepEqual(stale.state.metadata, stored.chat_metadata);
+    assert.equal(stale.metadataSaveCount, 0);
+    assert.deepEqual([...stale.books.keys()], ['Own Book']);
+    assert.equal(tab.values.size, 1);
+
+    const refreshed = openPage(structuredClone(stored), false);
+    refreshed.switchChat(branch, structuredClone(stored.chat_metadata), true);
+    await refreshed.controller.initialize();
+    assert.equal(refreshed.state.metadata.world_info, 'Own Book Branch 1');
+    assert.equal(refreshed.metadataSaveCount, 1);
+    assert.equal(refreshed.childReadyCount, 0);
+    assert.equal(stored.past_metadata.Other.world_info, 'Updated');
+    assert.equal(tab.values.size, 0);
+});
 
 test('reloading an already open branch retries a stale source with branch rollback disabled', async () => {
     const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved in another tab' } } };
