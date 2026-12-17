@@ -13152,6 +13152,14 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
   const attempted = [];
   const possiblyChanged = new Set();
   const originalByName = new Map((verifyStates ?? states).map(state => [state.name, state.originalData]));
+  const verifyRequiredCanonicals = async requiredCanonicals => {
+    for (const [canonicalName, uids] of requiredCanonicals ?? []) {
+      const canonical = await readStoredChildRollbackBook(canonicalName);
+      childRollback.assertIsolation();
+      const original = originalByName.get(canonicalName);
+      if (!hasRollbackCanonicalEntries(canonical, original, uids)) throw rollbackBookConflict(canonicalName);
+    }
+  };
   const prepareWrite = async (name, fingerprint, { dependents = [], requiredCanonicals = [], restoring } = {}) => {
     const checkStored = async () => {
       const stored = await readStoredChildRollbackBook(name);
@@ -13171,12 +13179,7 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       childRollback.assertIsolation();
     }
     await childRollback.assertParentIsolation();
-    for (const [canonicalName, uids] of requiredCanonicals) {
-      const canonical = await readStoredChildRollbackBook(canonicalName);
-      childRollback.assertIsolation();
-      const original = originalByName.get(canonicalName);
-      if (!hasRollbackCanonicalEntries(canonical, original, uids)) throw rollbackBookConflict(canonicalName);
-    }
+    await verifyRequiredCanonicals(requiredCanonicals);
     // Remote lookups can overlap an edit to the target. Keep its final storage
     // read next to the save, with only local checks in between.
     if (!(await checkStored())) return false;
@@ -13217,14 +13220,19 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
     void Promise.resolve(eventSource.emit(event_types.WORLDINFO_UPDATED, attempt.name, restored))
       .catch(error => console.warn("STMemoryBooks: Could not notify listeners of restored Memory Book cache:", error));
   };
-  const reconcile = async attempt => {
+  const reconcile = async (attempt, requiredCanonicals) => {
     await withStmbWriteLane({ type: "lorebook", name: attempt.name }, async () => {
       childRollback.assertIsolation();
       const stored = await readStoredChildRollbackBook(attempt.name);
       childRollback.assertIsolation();
       const fingerprint = getLorebookDataFingerprint(stored);
-      if (fingerprint === attempt.writtenFingerprint) attempt.confirmed = true;
-      else if (fingerprint === attempt.originalFingerprint) repairOwnCache(attempt, stored);
+      if (fingerprint === attempt.writtenFingerprint) {
+        attempt.confirmed = true;
+        if (requiredCanonicals?.size) {
+          await childRollback.assertParentIsolation();
+          await verifyRequiredCanonicals(requiredCanonicals);
+        }
+      } else if (fingerprint === attempt.originalFingerprint) repairOwnCache(attempt, stored);
       else throw rollbackBookConflict(attempt.name);
     });
   };
@@ -13296,16 +13304,19 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
         originalFingerprint: attempt.writtenFingerprint, writtenFingerprint: attempt.originalFingerprint,
         confirmed: false,
       };
+      const requiredCanonicals = canonicalsByBook?.get(restore.name);
       let started = false;
       try {
         await withStmbWriteLane({ type: "lorebook", name: restore.name }, async () => {
           const needsRestore = await prepareWrite(restore.name, restore.originalFingerprint, {
             restoring: attempt,
-            requiredCanonicals: canonicalsByBook?.get(restore.name),
+            requiredCanonicals,
           });
           if (!needsRestore) return;
           started = true;
           await write(restore);
+          // Report a conflict here as unresolved. The host save is unconditional.
+          await verifyRequiredCanonicals(requiredCanonicals);
         });
         possiblyChanged.delete(restore.name);
       } catch (recoveryError) {
@@ -13316,15 +13327,15 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
         let failure = recoveryError;
         if (started && !restore.confirmed) {
           try {
-            await reconcile(restore);
+            await reconcile(restore, requiredCanonicals);
+            if (restore.confirmed) {
+              possiblyChanged.delete(restore.name);
+              continue;
+            }
           } catch (readError) {
-            repairOwnCache(restore);
+            if (!restore.confirmed) repairOwnCache(restore);
             if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw withOriginalCause(readError);
             failure = readError;
-          }
-          if (restore.confirmed) {
-            possiblyChanged.delete(restore.name);
-            continue;
           }
         }
         unresolved.set(restore.name, failure);

@@ -705,6 +705,24 @@ test('a rejected native save does not repair over a different local cache assign
 });
 
 
+test('a rejected native save preserves a separate cache assignment with identical contents', async () => {
+    const state = harness();
+    const original = structuredClone(state.disk);
+    let replacement;
+    state.beforeBookWrite = (name, data) => {
+        replacement = structuredClone(data);
+        state.cache.set(name, replacement);
+        return 500;
+    };
+    await state.run();
+    assert.deepEqual(state.disk, original);
+    assert.equal(Map.prototype.get.call(state.cache, 'book'), replacement);
+    assert.deepEqual(state.events, []);
+    assert.deepEqual(state.commands, []);
+    assert.equal(state.errors.length, 1);
+});
+
+
 function linkedEntries(canonicalBook, uid = 1, canonicalUid = uid) {
     return { uid, start: 33, end: 44, STMB_start: 33, STMB_end: 44,
         STMB_chatId: 'child', STMB_canonicalLorebook: canonicalBook, STMB_canonicalEntryUid: String(canonicalUid) };
@@ -800,6 +818,54 @@ test('linked compensation restores the canonical before restoring its dependent'
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
 });
+
+
+for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-book edit']) {
+    test(`dependent compensation checks the canonical following ${outcome}`, async () => {
+        const state = linkedBooks('book');
+        const originalCanonical = structuredClone(state.disk);
+        const originalDependent = structuredClone(state.extraBooks.zcompanion);
+        const readsAfterRestore = [];
+        let failInitialReadback = true;
+        let failRestoreReadback = outcome === 'reconciled save';
+        state.beforeStoredRead = name => {
+            if (name === 'book' && failInitialReadback && state.writtenBooks.length === 2) {
+                failInitialReadback = false;
+                return { ok: false, status: 500 };
+            }
+            if (state.writtenBooks.length !== 4) return;
+            readsAfterRestore.push(name);
+            if (name === 'zcompanion' && failRestoreReadback) {
+                failRestoreReadback = false;
+                return { ok: false, status: 500 };
+            }
+            if (name === 'book' && outcome !== 'unrelated canonical-book edit') {
+                state.extraBooks.zcompanion.editorNote = 'Concurrent edit';
+            }
+        };
+        state.beforeBookWrite = (name, data) => {
+            if (name !== 'zcompanion' || data[receiptKey]) return;
+            if (outcome === 'unrelated canonical-book edit') state.disk.unrelated = true;
+            else state.disk.entries = {};
+        };
+
+        await state.run();
+
+        assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion']);
+        assert.deepEqual(readsAfterRestore, outcome === 'reconciled save'
+            ? ['zcompanion', 'zcompanion', 'book'] : ['zcompanion', 'book']);
+        assert.deepEqual(state.commands, []);
+        if (outcome === 'unrelated canonical-book edit') {
+            assert.deepEqual(state.disk, { ...originalCanonical, unrelated: true });
+            assert.deepEqual(state.extraBooks.zcompanion, originalDependent);
+            assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
+        } else {
+            assert.deepEqual(state.disk, { entries: {} });
+            assert.deepEqual(state.extraBooks.zcompanion, { ...originalDependent, editorNote: 'Concurrent edit' });
+            assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed: zcompanion/);
+        }
+    });
+}
 
 
 test('an evicted optimistic book refreshes the derived Memory counts', async () => {
