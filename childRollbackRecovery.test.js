@@ -824,9 +824,10 @@ test('linked compensation restores the canonical before restoring its dependent'
 });
 
 
-for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-book edit']) {
+for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-book edit', 'new link', 'local draft']) {
     test(`dependent compensation checks the canonical following ${outcome}`, async () => {
         const state = linkedBooks('book');
+        state.extraBooks.zcompanion.entries[2].content = 'Original character memory';
         const originalCanonical = structuredClone(state.disk);
         const originalDependent = structuredClone(state.extraBooks.zcompanion);
         const readsAfterRestore = [];
@@ -845,26 +846,37 @@ for (const outcome of ['verified save', 'reconciled save', 'unrelated canonical-
             }
             if (name === 'book' && outcome !== 'unrelated canonical-book edit') {
                 state.extraBooks.zcompanion.editorNote = 'Concurrent edit';
+                if (outcome === 'new link') state.extraBooks.zcompanion.entries[2].STMB_canonicalEntryUid = '3';
+                if (outcome === 'local draft') state.cache.set('zcompanion', { ...originalDependent, editorNote: 'Local draft' });
             }
         };
         state.beforeBookWrite = (name, data) => {
-            if (name !== 'zcompanion' || data[receiptKey]) return;
+            if (name !== 'zcompanion' || data[receiptKey] || state.writtenBooks.length !== 3) return;
             if (outcome === 'unrelated canonical-book edit') state.disk.unrelated = true;
+            else if (outcome === 'new link') state.disk.entries = { 3: linkedEntries('book', 3) };
             else state.disk.entries = {};
         };
 
         await state.run();
 
-        assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion']);
-        assert.deepEqual(readsAfterRestore, outcome === 'reconciled save'
-            ? ['zcompanion', 'zcompanion', 'book'] : ['zcompanion', 'book']);
+        const repaired = outcome === 'verified save' || outcome === 'reconciled save';
+        assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion', ...(repaired ? ['zcompanion'] : [])]);
+        const verification = outcome === 'reconciled save' ? ['zcompanion', 'zcompanion', 'book'] : ['zcompanion', 'book'];
+        assert.deepEqual(readsAfterRestore.slice(0, verification.length), verification);
         assert.deepEqual(state.commands, []);
         if (outcome === 'unrelated canonical-book edit') {
             assert.deepEqual(state.disk, { ...originalCanonical, unrelated: true });
             assert.deepEqual(state.extraBooks.zcompanion, originalDependent);
             assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
         } else {
-            assert.deepEqual(state.disk, { entries: {} });
+            assert.equal(state.disk.entries[1], undefined);
+            if (repaired) {
+                delete originalDependent.entries[2].STMB_canonicalEntryUid;
+                delete originalDependent.entries[2].STMB_canonicalLorebook;
+                assert.equal(readsAfterRestore.at(-1), 'zcompanion');
+            }
+            if (outcome === 'new link') originalDependent.entries[2].STMB_canonicalEntryUid = '3';
+            if (outcome === 'local draft') assert.equal(state.cache.get('zcompanion').editorNote, 'Local draft');
             assert.deepEqual(state.extraBooks.zcompanion, { ...originalDependent, editorNote: 'Concurrent edit' });
             assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed: zcompanion/);
         }

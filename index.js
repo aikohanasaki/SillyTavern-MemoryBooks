@@ -13266,12 +13266,15 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
   const attempted = [];
   const possiblyChanged = new Set();
   const originalByName = new Map((verifyStates ?? states).map(state => [state.name, state.originalData]));
-  const verifyRequiredCanonicals = async requiredCanonicals => {
+  const verifyRequiredCanonicals = async (requiredCanonicals, restored = null) => {
     for (const [canonicalName, uids] of requiredCanonicals ?? []) {
       const canonical = await readStoredChildRollbackBook(canonicalName);
       childRollback.assertIsolation();
       const original = originalByName.get(canonicalName);
-      if (!hasRollbackCanonicalEntries(canonical, original, uids)) throw rollbackBookConflict(canonicalName);
+      if (!hasRollbackCanonicalEntries(canonical, original, uids)) {
+        if (restored?.confirmed) await detachMissingRestoredLinks(restored, requiredCanonicals);
+        throw rollbackBookConflict(canonicalName);
+      }
     }
   };
   const prepareWrite = async (name, fingerprint, { dependents = [], requiredCanonicals = [], restoring } = {}) => {
@@ -13334,6 +13337,47 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
     void Promise.resolve(eventSource.emit(event_types.WORLDINFO_UPDATED, attempt.name, restored))
       .catch(error => console.warn("STMemoryBooks: Could not notify listeners of restored Memory Book cache:", error));
   };
+  // A concurrent deletion can land during a dependent restore. Keep the
+  // memory text, re-read the latest book and detach only our unchanged links.
+  // Both callers still hold the dependent's write lane.
+  const detachMissingRestoredLinks = async (restored, requiredCanonicals) => {
+    await childRollback.assertParentIsolation();
+    const missing = new Map();
+    for (const [name, uids] of requiredCanonicals) {
+      const { entries } = await readStoredChildRollbackBook(name);
+      childRollback.assertIsolation();
+      if (!entries || typeof entries !== "object" || Array.isArray(entries)
+        || Object.values(entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))) return;
+      const present = new Set(Object.entries(entries).map(([key, entry]) => String(entry.uid ?? key)));
+      const absent = new Set([...uids].filter(uid => !present.has(uid)));
+      if (absent.size) missing.set(name, absent);
+    }
+    if (!missing.size) return;
+    const output = await readStoredChildRollbackBook(restored.name);
+    childRollback.assertIsolation();
+    if (!output.entries || typeof output.entries !== "object" || Array.isArray(output.entries)
+      || Object.values(output.entries).some(entry => !entry || typeof entry !== "object" || Array.isArray(entry))
+      || output[pendingChildRollbackKey] || output[completedChildRollbackKey]) return;
+    assertChildRollbackCache(restored.name, restored.writtenFingerprint, getLorebookDataFingerprint(output));
+    let changed = false;
+    for (const [key, entry] of Object.entries(output.entries)) {
+      const target = String(entry?.STMB_canonicalLorebook || "").trim();
+      const uid = String(entry?.STMB_canonicalEntryUid ?? "").trim();
+      if (!missing.get(target)?.has(uid)
+        || getLorebookDataFingerprint(entry) !== getLorebookDataFingerprint(restored.output.entries[key])) continue;
+      delete entry.STMB_canonicalLorebook;
+      delete entry.STMB_canonicalEntryUid;
+      changed = true;
+    }
+    if (!changed) return;
+    const repair = { name: restored.name, output, writtenFingerprint: getLorebookDataFingerprint(output) };
+    try {
+      await write(repair);
+    } catch (error) {
+      if (!repair.confirmed) repairOwnCache(repair);
+      throw error;
+    }
+  };
   const reconcile = async (attempt, requiredCanonicals) => {
     await withStmbWriteLane({ type: "lorebook", name: attempt.name }, async () => {
       childRollback.assertIsolation();
@@ -13344,7 +13388,7 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
         attempt.confirmed = true;
         if (requiredCanonicals?.size) {
           await childRollback.assertParentIsolation();
-          await verifyRequiredCanonicals(requiredCanonicals);
+          await verifyRequiredCanonicals(requiredCanonicals, attempt);
         }
       } else if (fingerprint === attempt.originalFingerprint) repairOwnCache(attempt, stored);
       else throw rollbackBookConflict(attempt.name);
@@ -13429,8 +13473,8 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
           if (!needsRestore) return;
           started = true;
           await write(restore);
-          // Report a conflict here as unresolved. The host save is unconditional.
-          await verifyRequiredCanonicals(requiredCanonicals);
+          // Even if a broken pointer can be detached, the conflict needs review.
+          await verifyRequiredCanonicals(requiredCanonicals, restore);
         });
         possiblyChanged.delete(restore.name);
       } catch (recoveryError) {
