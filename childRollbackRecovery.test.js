@@ -4,7 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { hasCompletedChildRollback } from './branchLorebooks.js';
 import {
-    applyLorebookRollback, collectRollbackMemories, fingerprintChildRollbackBook, fingerprintRollbackChatPrefix,
+    applyLorebookRollback, collectRollbackMemories, computeRollbackCheckpoint, fingerprintChildRollbackBook, fingerprintRollbackChatPrefix,
     getChildRollbackUnhideRanges, getRollbackChatPrefixIdentity, hasRollbackCanonicalEntries, orderLinkedRollbackWrites,
     validateAndExpandLinkedRollbackSelections,
 } from './memoryRollback.js';
@@ -32,13 +32,15 @@ function harness({ renderError } = {}) {
         chat: 'child', messages: Array.from({ length: 37 }, (_, i) => ({ mes: `message ${i}` })),
         commands: [], saves: [], logs: [], stopAfter: null, switchOnSave: false,
         warnings: [], errors: [], events: [], memoryCountRefreshes: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
-        metadata: { main_chat: 'parent', world_info: 'Stale Chat Book' },
+        metadata: { main_chat: 'parent', world_info: 'Stale Chat Book', STMemoryBooks: { highestMemoryProcessed: 44 } },
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
         cache: new CloneOnReadCache(),
         storedOverrides: {}, presenceRequests: [], worldInfoListStatus: 200,
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
-        markers: { highestMemoryProcessed: 44 }, metadataSaves: [],
+        get markers() { return this.metadata.STMemoryBooks; },
+        set markers(markers) { this.metadata.STMemoryBooks = markers; },
+        metadataSaves: [], progressInvalidations: 0,
         disk: { entries: { 1: { uid: 1, start: 10, end: 12 }, 2: { uid: 2, start: 33, end: 44 } } },
     };
     const memoryRollbackChains = new Map();
@@ -98,7 +100,8 @@ function harness({ renderError } = {}) {
         collectRollbackMemories: (data, options) => state.useRealSelection
             ? collectRollbackMemories(data, options)
             : { selected: Object.values(data.entries).map(entry => ({ uid: String(entry.uid) })), ambiguous: [] },
-        orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections, computeRollbackCheckpoint: () => null,
+        orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections,
+        computeRollbackCheckpoint: (...args) => state.useRealSelection ? computeRollbackCheckpoint(...args) : null,
         collectConsolidationRollbackPlan: () => ({ parents: [], issues: [] }),
         confirmConsolidationRollback: async () => true, revalidateMemoryRollbackLorebooks: async () => {},
         getRangeFromMemoryEntry: entry => ({ start: entry.start, end: entry.end }),
@@ -166,7 +169,7 @@ function harness({ renderError } = {}) {
         },
         chat_metadata: state.metadata,
         saveMetadataForCurrentContext: () => state.metadataSaves.push({ chatId: state.chat, ...state.markers }),
-        invalidatePendingProgress: () => {},
+        invalidatePendingProgress: () => { state.progressInvalidations++; },
         eventSource: { emit: (...args) => state.events.push(args) },
         event_types: { WORLDINFO_UPDATED: 'worldinfo-updated' }, MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
         refreshMemoryTierMacroCache: () => state.memoryCountRefreshes.push(state.cache.has('book')),
@@ -1508,4 +1511,156 @@ test('a completed book record for a different chat cannot authorize completion f
 
     assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 47);
     assert.equal(state.extraBooks.zother[completedKey].chatKey, 'other chat');
+});
+
+function childCheckpointFixture({ updateCheckpoint, retainMemory = false }) {
+    const state = harness();
+    state.useRealSelection = true;
+    state.updateCheckpoint = updateCheckpoint;
+    state.markers = { highestMemoryProcessed: 39, progressRevision: 'original' };
+    state.disk = { entries: { 1: inheritedMemory(1, 37, 39) } };
+    if (retainMemory) state.disk.entries[2] = inheritedMemory(2, 20, 29);
+    return state;
+}
+
+function coldReopenChildCheckpoint(previous, markers, updateCheckpoint) {
+    const state = childCheckpointFixture({ updateCheckpoint });
+    state.disk = structuredClone(previous.disk);
+    state.markers = structuredClone(markers);
+    state.messages.splice(0, state.messages.length, ...structuredClone(previous.messages));
+    return state;
+}
+
+function childProgressMarkers(state) {
+    const { autoRollbackForChild, ...markers } = state.markers;
+    return markers;
+}
+
+for (const operation of ['clear', 'set', 'unchanged', 'already current']) {
+    test(`child rollback ${operation} matches first completion after a cold reopen with lost metadata`, async () => {
+        const state = childCheckpointFixture({
+            updateCheckpoint: operation !== 'unchanged',
+            retainMemory: operation === 'set' || operation === 'already current',
+        });
+        if (operation === 'already current') state.markers.highestMemoryProcessed = 29;
+        const original = structuredClone(state.markers);
+        const desired = operation === 'clear' ? undefined : operation === 'unchanged' ? 39 : 29;
+
+        await state.run();
+
+        assert.equal(state.markers.highestMemoryProcessed, desired);
+        assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+        const reopened = coldReopenChildCheckpoint(state, original, !state.updateCheckpoint);
+
+        await reopened.run();
+
+        assert.equal(reopened.markers.highestMemoryProcessed, desired);
+        assert.equal(reopened.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+        assert.deepEqual(reopened.commands, []);
+        assert.deepEqual(reopened.writtenBooks, []);
+        assert.equal(reopened.metadataSaves.length, 1);
+        const changes = operation === 'clear' || operation === 'set' ? 1 : 0;
+        assert.equal(state.progressInvalidations, changes);
+        assert.equal(reopened.progressInvalidations, changes);
+    });
+}
+
+for (const { name, markers } of [
+    { name: 'higher automatic progress', markers: { highestMemoryProcessed: 55, progressRevision: 'original' } },
+    { name: 'manual progress at the original number', markers: {
+        highestMemoryProcessed: 39, highestMemoryProcessedManuallySet: true, progressRevision: 'original',
+    } },
+    { name: 'a changed revision at the original number', markers: { highestMemoryProcessed: 39, progressRevision: 'newer' } },
+    { name: 'an explicit clear', markers: { progressRevision: 'newer' } },
+]) {
+    test(`child rollback preserves ${name} during the first book read and on cold completion`, async () => {
+        const original = childCheckpointFixture({ updateCheckpoint: true });
+        const firstRun = childCheckpointFixture({ updateCheckpoint: true });
+        firstRun.beforeStoredRead = () => { firstRun.markers = structuredClone(markers); };
+        await original.run();
+        const reopened = coldReopenChildCheckpoint(original, markers, true);
+
+        for (const state of [firstRun, reopened]) {
+            await state.run();
+            assert.deepEqual(childProgressMarkers(state), markers);
+            assert.equal(state.progressInvalidations, 0);
+            assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+            assert.deepEqual(state.commands, []);
+        }
+        assert.deepEqual(reopened.writtenBooks, []);
+    });
+}
+
+test('a checkpoint that was manually set before rollback stays set', async () => {
+    const state = childCheckpointFixture({ updateCheckpoint: true });
+    state.markers.highestMemoryProcessedManuallySet = true;
+    const original = structuredClone(state.markers);
+
+    await state.run();
+
+    const reopened = coldReopenChildCheckpoint(state, original, true);
+    await reopened.run();
+    assert.deepEqual(childProgressMarkers(state), original);
+    assert.deepEqual(childProgressMarkers(reopened), original);
+    assert.equal(state.disk[completedKey].checkpoint, null);
+    assert.equal(reopened.progressInvalidations, 0);
+    assert.deepEqual(reopened.writtenBooks, []);
+});
+
+test('an interrupted child rollback keeps the checkpoint intent when its initial save is lost', async () => {
+    const state = childCheckpointFixture({ updateCheckpoint: true });
+    state.disk.entries[1] = inheritedMemory(1, 33, 39);
+    state.failCommand = true;
+    const original = structuredClone(state.markers);
+    await state.run();
+
+    assert.equal(state.markers.highestMemoryProcessed, undefined);
+    assert.ok(state.disk[receiptKey]);
+    const reopened = coldReopenChildCheckpoint(state, original, false);
+    await reopened.run();
+
+    assert.equal(reopened.markers.highestMemoryProcessed, undefined);
+    assert.deepEqual(reopened.commands, ['/unhide 33-36']);
+    assert.deepEqual(reopened.writtenBooks, ['book']);
+    assert.equal(reopened.disk[receiptKey], undefined);
+    assert.deepEqual(reopened.disk[completedKey].checkpoint, { before: 39, after: null, revision: 'original' });
+
+    const completionOnly = coldReopenChildCheckpoint(reopened, original, false);
+    await completionOnly.run();
+    assert.equal(completionOnly.markers.highestMemoryProcessed, undefined);
+    assert.deepEqual(completionOnly.commands, []);
+    assert.deepEqual(completionOnly.writtenBooks, []);
+    assert.equal(completionOnly.progressInvalidations, 1);
+});
+
+test('legacy child completion evidence does not infer a missing checkpoint operation', async () => {
+    const state = childCheckpointFixture({ updateCheckpoint: true });
+    const original = structuredClone(state.markers);
+    await state.run();
+    delete state.disk[completedKey].checkpoint;
+
+    const reopened = coldReopenChildCheckpoint(state, original, true);
+    await reopened.run();
+
+    assert.deepEqual(childProgressMarkers(reopened), original);
+    assert.equal(reopened.progressInvalidations, 0);
+    assert.deepEqual(reopened.commands, []);
+    assert.deepEqual(reopened.writtenBooks, []);
+    assert.equal(reopened.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+});
+
+test('the first completion saves checkpoint and marker together if the early checkpoint is still missing', async () => {
+    const state = childCheckpointFixture({ updateCheckpoint: true });
+    const original = structuredClone(state.markers);
+    let parentChecksAfterCleanup = 0;
+    state.beforeParentCheck = () => {
+        if (state.disk[completedKey] && ++parentChecksAfterCleanup === 2) state.markers = structuredClone(original);
+    };
+
+    await state.run();
+
+    assert.equal(parentChecksAfterCleanup, 2);
+    assert.equal(Object.hasOwn(state.metadataSaves.at(-1), 'highestMemoryProcessed'), false);
+    assert.equal(state.metadataSaves.at(-1).autoRollbackForChild.retainedBoundary, 37);
+    assert.deepEqual(state.writtenBooks, ['book', 'book']);
 });
