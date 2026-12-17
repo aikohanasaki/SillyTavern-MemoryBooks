@@ -636,7 +636,7 @@ export function createBranchLorebookController(dependencies) {
         if (!current.mainChat || current.chatId === current.mainChat || !current.copyEnabled || (
             marker?.branchChatId === current.chatId
             && (marker.status === 'completed' || (
-                marker.status === 'skipped' && !(current.autoRollbackEnabled && hasCheckedOwnership(current))
+                marker.status === 'skipped' && !hasCheckedOwnership(current)
             ))
         )) {
             branchRetries.delete(chatKey);

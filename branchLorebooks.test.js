@@ -310,7 +310,6 @@ function createHarness({
             if (previousStored) return reloadWorldInfo
                 ? reloadWorldInfo(name, previousStored, books)
                 : structuredClone(books.get(name));
-            if (/ Branch \d+$/.test(name)) return structuredClone(books.get(name));
             return loadWorldInfo ? loadWorldInfo(name, state, books) : books.get(name) || null;
         },
         saveWorldInfo: async (name, data) => {
@@ -1297,6 +1296,7 @@ test('rechecks an owned branch while copying is enabled and automatic rollback i
         autoRollback: false,
         parentMetadata: { world_info: parentBook },
         worlds: { 'Own Book': sourceBook },
+        saveMetadata: (_state, attempt) => attempt > 1,
         loadChatMetadata: async () => {
             parentReads++;
             return { world_info: parentBook };
@@ -1315,10 +1315,17 @@ test('rechecks an owned branch while copying is enabled and automatic rollback i
     await harness.controller.handleChatChanged('Old Branch');
 
     assert.equal(parentReads, 2);
+    assert.equal(metadata.world_info, 'Own Book');
+    assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), false);
+    assert.deepEqual(harness.worldSaves, ['Own Book Branch 1']);
+
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(parentReads, 3);
+    assert.deepEqual(harness.worldSaves, ['Own Book Branch 1']);
     assert.equal(metadata.world_info, 'Own Book Branch 1');
     assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
     assert.deepEqual(harness.books.get('Own Book'), sourceBook);
-    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.metadataSaveCount, 2);
     assert.equal(harness.childReadyCount, 0);
 });
 
@@ -2004,7 +2011,12 @@ function createBranchStorageFixture({
             },
         },
     );
-    return { ...controller, calls };
+    // This fixture emulates the server response for one named source. Other
+    // books, including newly saved copies, live in the harness's storage.
+    const loadWorldInfo = (name, _state, books) => name === 'Own Book'
+        ? controller.readBranchSourceBook(name)
+        : structuredClone(books.get(name));
+    return { ...controller, calls, loadWorldInfo };
 }
 
 test('loads the fresh legacy group parent and a child readback without reading their messages', async () => {
@@ -2249,7 +2261,7 @@ for (const exists of [true, false]) {
         const harness = createHarness({
             parentMetadata: {},
             worlds: { 'Own Book': storedBook },
-            loadWorldInfo: name => fixture.readBranchSourceBook(name),
+            loadWorldInfo: fixture.loadWorldInfo,
             reloadWorldInfo: fixture.readBranchSourceBook,
             loadChatMetadata: async () => {
                 storedBook.entries = {};
@@ -2273,7 +2285,7 @@ test('preserves a source with a pre-existing unsaved edit until that edit is sav
     const fixture = createBranchStorageFixture({ cachedBook, storedBook });
     const harness = createHarness({
         parentMetadata: {}, worlds: { 'Own Book': storedBook },
-        loadWorldInfo: fixture.readBranchSourceBook,
+        loadWorldInfo: fixture.loadWorldInfo,
     });
     const child = { main_chat: 'Parent', world_info: 'Own Book' };
     harness.switchChat('Old Branch', child);
@@ -2367,7 +2379,7 @@ for (const [scenario, fail] of Object.entries(temporarySourceFailures)) {
             });
             return createHarness({
                 parentMetadata: {}, worlds: { 'Own Book': storedBook }, initialize,
-                loadWorldInfo: name => fixture.readBranchSourceBook(name),
+                loadWorldInfo: fixture.loadWorldInfo,
                 accessBranchRetryInTab: fixture.accessBranchRetryInTab,
             });
         };
@@ -2412,7 +2424,7 @@ test('reloading a stale legacy group retries a copy with branch rollback disable
         return createHarness({
             parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
             autoRollback: false, initialize, isGroup: true,
-            loadWorldInfo: name => fixture.readBranchSourceBook(name),
+            loadWorldInfo: fixture.loadWorldInfo,
             reloadWorldInfo: fixture.readBranchSourceBook,
             loadChatRecord: fixture.loadStoredBranchChatRecord,
             canSaveBranchBindings: fixture.canSaveBranchBindings,
@@ -2448,7 +2460,7 @@ test('reloading an already open branch retries a stale source with branch rollba
         const fixture = createBranchStorageFixture({ cachedBook, storedBook, getSessionStorage: () => tab.storage });
         return createHarness({
             parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
-            loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false, initialize,
+            loadWorldInfo: fixture.loadWorldInfo, autoRollback: false, initialize,
             accessBranchRetryInTab: fixture.accessBranchRetryInTab,
         });
     };
@@ -2497,7 +2509,7 @@ test('a different chat cannot consume a retry, and changing the binding drops it
         const fixture = createBranchStorageFixture({ cachedBook, storedBook, getSessionStorage: () => tab.storage });
         return createHarness({
             parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
-            loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false, initialize,
+            loadWorldInfo: fixture.loadWorldInfo, autoRollback: false, initialize,
             getChatKey: state => `character:${avatar}:${state.chatId}`,
             accessBranchRetryInTab: fixture.accessBranchRetryInTab,
         });
@@ -2533,7 +2545,7 @@ test('storage access errors do not disrupt in-tab retries', async () => {
     });
     const harness = createHarness({
         parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': storedBook },
-        loadWorldInfo: name => fixture.readBranchSourceBook(name), autoRollback: false,
+        loadWorldInfo: fixture.loadWorldInfo, autoRollback: false,
         accessBranchRetryInTab: fixture.accessBranchRetryInTab,
     });
     harness.setBranch();
