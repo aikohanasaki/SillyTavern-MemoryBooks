@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "¿Eliminar las consolidaciones dependientes?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "La reversión requiere eliminar las siguientes consolidaciones y volver a habilitar sus fuentes directas existentes. La eliminación de Memorias es irreversible."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Eliminar y revertir"
-  ,"STMemoryBooks_AutoRollback_Conflict": "El Memory Book {{name}} cambió mientras se preparaba la reversión. No se realizó ningún otro cambio."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Se detuvo la reversión. Es posible que algunos cambios ya se hayan guardado. Revisa el Memory Book «{{name}}» y el chat antes de volver a intentarlo."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "La recuperación de la reversión también falló para: {{books}}. Restaura estos Memory Books desde una copia de seguridad antes de continuar."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "La reversión encontró Memorias sin metadatos suficientes de chat/rango: {{entries}}. Repara sus metadatos STMB_chatId, STMB_start y STMB_end antes de volver a intentarlo."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "La reversión encontró copias de Memoria vinculadas incompletas: {{details}}. Repara los metadatos canónicos/de vínculo antes de volver a intentarlo."

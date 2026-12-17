@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "删除依赖的整合条目？"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "回滚需要删除以下整合条目，并重新启用其仍存在的直接来源。删除记忆不可撤销。"
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "删除并回滚"
-  ,"STMemoryBooks_AutoRollback_Conflict": "准备回滚时 Memory Book“{{name}}”发生了变化。未进行其他更改。"
+  ,"STMemoryBooks_AutoRollback_Conflict": "回滚已停止。部分更改可能已保存。请先检查 Memory Book“{{name}}”和聊天记录，再重试。"
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "以下书籍的回滚恢复也失败了：{{books}}。继续前请从备份恢复这些 Memory Book。"
   ,"STMemoryBooks_AutoRollback_Ambiguous": "回滚发现聊天/范围元数据不足的记忆：{{entries}}。请修复其 STMB_chatId、STMB_start 和 STMB_end 元数据后重试。"
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "回滚发现不完整的链接记忆副本：{{details}}。请修复规范/链接元数据后重试。"

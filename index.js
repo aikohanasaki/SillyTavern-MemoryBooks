@@ -13035,7 +13035,7 @@ async function confirmConsolidationRollback(parentItems) {
 function rollbackBookConflict(name) {
   return new Error(tr(
     "STMemoryBooks_AutoRollback_Conflict",
-    "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
+    "Rollback stopped. Some changes may already have been saved. Check Memory Book “{{name}}” and the chat before trying again.",
     { name },
   ));
 }
@@ -13374,13 +13374,7 @@ async function revalidateMemoryRollbackLorebooks(states) {
   for (const state of states.slice().sort((left, right) => left.name.localeCompare(right.name))) {
     await withStmbWriteLane({ type: "lorebook", name: state.name }, async () => {
       const fresh = await loadWorldInfo(state.name);
-      if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) {
-        throw new Error(tr(
-          "STMemoryBooks_AutoRollback_Conflict",
-          "Memory Book {{name}} changed while rollback was being prepared. Nothing else was changed.",
-          { name: state.name },
-        ));
-      }
+      if (getLorebookDataFingerprint(fresh) !== state.originalFingerprint) throw rollbackBookConflict(state.name);
     });
   }
 }

@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Удалить зависимые консолидации?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Для отката необходимо удалить следующие консолидации и снова включить их существующие прямые источники. Удаление воспоминаний необратимо."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Удалить и откатить"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} изменился во время подготовки отката. Других изменений не внесено."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Откат остановлен. Часть изменений уже могла сохраниться. Перед повторной попыткой проверьте Memory Book «{{name}}» и чат."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Восстановление после отката также не удалось для: {{books}}. Восстановите эти Memory Books из резервной копии, прежде чем продолжить."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Откат обнаружил воспоминания без достаточных метаданных чата/диапазона: {{entries}}. Исправьте метаданные STMB_chatId, STMB_start и STMB_end и повторите попытку."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Откат обнаружил неполные связанные копии памяти: {{details}}. Исправьте канонические метаданные/метаданные связей и повторите попытку."

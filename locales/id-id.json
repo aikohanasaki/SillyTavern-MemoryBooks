@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Hapus konsolidasi yang bergantung?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "Rollback memerlukan penghapusan konsolidasi berikut dan pengaktifan kembali sumber langsungnya yang masih ada. Penghapusan Memory tidak dapat dibatalkan."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Hapus dan rollback"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Memory Book {{name}} berubah saat rollback disiapkan. Tidak ada perubahan lain yang dilakukan."
+  ,"STMemoryBooks_AutoRollback_Conflict": "Rollback terhenti. Sebagian perubahan mungkin sudah tersimpan. Periksa Memory Book “{{name}}” dan obrolan sebelum mencoba lagi."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "Pemulihan rollback juga gagal untuk: {{books}}. Pulihkan Memory Book tersebut dari cadangan sebelum melanjutkan."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "Rollback menemukan Memory tanpa metadata chat/rentang yang memadai: {{entries}}. Perbaiki metadata STMB_chatId, STMB_start, dan STMB_end sebelum mencoba lagi."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "Rollback menemukan salinan Memory tertaut yang tidak lengkap: {{details}}. Perbaiki metadata kanonis/tautannya sebelum mencoba lagi."

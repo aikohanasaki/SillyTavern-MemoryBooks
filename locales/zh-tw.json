@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "刪除相依的整合項目？"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "回復需要刪除下列整合項目，並重新啟用其仍存在的直接來源。刪除記憶無法復原。"
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "刪除並回復"
-  ,"STMemoryBooks_AutoRollback_Conflict": "準備回復時 Memory Book「{{name}}」發生變更。未進行其他變更。"
+  ,"STMemoryBooks_AutoRollback_Conflict": "回復已停止。部分變更可能已儲存。請先檢查 Memory Book「{{name}}」和聊天記錄，再重試。"
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "下列書籍的回復復原也失敗：{{books}}。繼續前請從備份還原這些 Memory Book。"
   ,"STMemoryBooks_AutoRollback_Ambiguous": "回復發現聊天/範圍中繼資料不足的記憶：{{entries}}。請修復其 STMB_chatId、STMB_start 和 STMB_end 中繼資料後再試一次。"
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "回復發現不完整的連結記憶副本：{{details}}。請修復標準/連結中繼資料後再試一次。"

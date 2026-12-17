@@ -27,7 +27,7 @@ class CloneOnReadCache extends Map {
     get(name) { return structuredClone(super.get(name)); }
 }
 
-function harness() {
+function harness({ renderError } = {}) {
     const state = {
         chat: 'child', messages: Array.from({ length: 37 }, (_, i) => ({ mes: `message ${i}` })),
         commands: [], saves: [], logs: [], stopAfter: null, switchOnSave: false,
@@ -171,9 +171,9 @@ function harness() {
         refreshMemoryTierMacroCache: () => state.memoryCountRefreshes.push(state.cache.has('book')),
         refreshMemoryBoundaryUi: () => {}, refreshPopupContent: async () => {},
         toastr: { success: () => {}, warning: key => state.warnings.push(key), error: message => state.errors.push(message) },
-        tr: (key, _fallback, values) => values?.books || values?.details
+        tr: renderError ?? ((key, _fallback, values) => values?.books || values?.details
             ? `${key}: ${values.books ?? values.details}`
-            : key,
+            : key),
         translate: (_fallback, key) => key,
     });
     vm.runInContext(implementation, context);
@@ -436,6 +436,28 @@ test('does not unhide when a saved deletion has stale readback', async () => {
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
 });
+
+for (const stage of ['unconfirmed save', 'receipt cleanup']) {
+    test(`conflict warning acknowledges possible changes after ${stage}`, async () => {
+        const state = harness({
+            renderError: (_key, fallback, values) => fallback.replace('{{name}}', values.name),
+        });
+        if (stage === 'unconfirmed save') state.storedOverrides.book = structuredClone(state.disk);
+        else state.beforeBookRead = () => {
+            if (state.commands.length) state.disk.note = 'Edit from another tab';
+        };
+        await state.run();
+        assert.deepEqual(state.writtenBooks, ['book']);
+        assert.deepEqual(state.disk.entries, {});
+        assert.ok(state.disk[receiptKey]);
+        assert.equal(state.commands.length, stage === 'receipt cleanup' ? 2 : 0);
+        if (stage === 'receipt cleanup') assert.equal(state.disk.note, 'Edit from another tab');
+        assert.equal(state.errors.length, 1);
+        assert.match(state.errors[0], /changes may already have been saved/i);
+        assert.match(state.errors[0], /“book” and the chat/);
+        assert.doesNotMatch(state.errors[0], /nothing else was changed/i);
+    });
+}
 
 for (const abort of [false, true]) {
     const scenario = abort ? 'keeps the cache intact on refusal' : 'completes the rollback';

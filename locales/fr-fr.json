@@ -1542,7 +1542,7 @@
   ,"STMemoryBooks_AutoRollback_ConsolidationTitle": "Supprimer les consolidations dépendantes ?"
   ,"STMemoryBooks_AutoRollback_ConsolidationBody": "La restauration exige la suppression des consolidations suivantes et la réactivation de leurs sources directes existantes. La suppression de Mémoires est irréversible."
   ,"STMemoryBooks_AutoRollback_ConfirmDelete": "Supprimer et restaurer"
-  ,"STMemoryBooks_AutoRollback_Conflict": "Le Memory Book {{name}} a changé pendant la préparation de la restauration. Aucune autre modification n’a été effectuée."
+  ,"STMemoryBooks_AutoRollback_Conflict": "La restauration s’est arrêtée. Certaines modifications ont peut-être déjà été enregistrées. Vérifiez le Memory Book « {{name}} » et la discussion avant de réessayer."
   ,"STMemoryBooks_AutoRollback_CompensationFailed": "La récupération de la restauration a aussi échoué pour : {{books}}. Restaurez ces Memory Books depuis une sauvegarde avant de continuer."
   ,"STMemoryBooks_AutoRollback_Ambiguous": "La restauration a trouvé des Mémoires sans métadonnées de chat/plage suffisantes : {{entries}}. Réparez leurs métadonnées STMB_chatId, STMB_start et STMB_end avant de réessayer."
   ,"STMemoryBooks_AutoRollback_LinkedIncomplete": "La restauration a trouvé des copies de Mémoire liées incomplètes : {{details}}. Réparez les métadonnées canoniques/de liaison avant de réessayer."
