@@ -284,7 +284,9 @@ import {
   computeRollbackCheckpoint,
   getChildRollbackUnhideRanges,
   getDeletedMessageRollbackUnhideRanges,
+  fingerprintChildRollbackBook,
   fingerprintRollbackChatPrefix,
+  hasRollbackCanonicalEntries,
   isRollbackBaseMemory,
   createMessageDeletionTracker,
   fingerprintRollbackEntry,
@@ -13026,6 +13028,37 @@ function rollbackBookConflict(name) {
   ));
 }
 
+const pendingChildRollbackKey = "STMB_pendingChildRollbackUnhide";
+
+async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
+  const records = receipts.filter(receipt => Object.hasOwn(receipt, "rollbackPlan"));
+  if (records.length === 0) return null;
+  const plan = records[0].rollbackPlan;
+  if (!plan || plan.parentChatId !== parentChatId || !Number.isSafeInteger(plan.retainedBoundary)
+    || plan.retainedBoundary < 0 || plan.retainedBoundary > boundary
+    || !Array.isArray(plan.ranges) || !Array.isArray(plan.books) || plan.books.length !== states.length
+    || records.some(receipt => getLorebookDataFingerprint(receipt.rollbackPlan) !== getLorebookDataFingerprint(plan))) {
+    throw rollbackBookConflict(states[0].name);
+  }
+  if (plan.retainedBoundary > 0
+    && (!plan.chatPrefix || await fingerprintRollbackChatPrefix(chat, plan.retainedBoundary - 1) !== plan.chatPrefix)) {
+    throw rollbackBookConflict(states[0].name);
+  }
+
+  const books = new Map(plan.books.filter(book => book && typeof book.name === "string")
+    .map(book => [book.name, book]));
+  const applied = new Set();
+  for (const state of states) {
+    const expected = books.get(state.name);
+    const fingerprint = await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey);
+    if (!expected || (fingerprint !== expected.before && fingerprint !== expected.after)) {
+      throw rollbackBookConflict(state.name);
+    }
+    if (fingerprint === expected.after && expected.before !== expected.after) applied.add(state.name);
+  }
+  return { plan, books, applied };
+}
+
 async function readStoredChildRollbackBook(name) {
   const controller = new AbortController();
   let timer;
@@ -13072,10 +13105,11 @@ function rollbackRecoveryFailure(error, failures) {
   )}`);
 }
 
-async function saveChildRollbackLorebooks(states, childRollback, { dependentsByBook, verifyStates } = {}) {
+async function saveChildRollbackLorebooks(states, childRollback, { dependentsByBook, canonicalsByBook, verifyStates } = {}) {
   const attempted = [];
   const possiblyChanged = new Set();
-  const prepareWrite = async (name, fingerprint, { dependents = [], restoring } = {}) => {
+  const originalByName = new Map((verifyStates ?? states).map(state => [state.name, state.originalData]));
+  const prepareWrite = async (name, fingerprint, { dependents = [], requiredCanonicals = [], restoring } = {}) => {
     const checkStored = async () => {
       const stored = await readStoredChildRollbackBook(name);
       childRollback.assertIsolation();
@@ -13093,6 +13127,12 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       await verifyStoredChildRollbackBook(dependent.name, dependent.writtenFingerprint);
       childRollback.assertIsolation();
     }
+    for (const [canonicalName, uids] of requiredCanonicals) {
+      const canonical = await readStoredChildRollbackBook(canonicalName);
+      childRollback.assertIsolation();
+      const original = originalByName.get(canonicalName);
+      if (!hasRollbackCanonicalEntries(canonical, original, uids)) throw rollbackBookConflict(canonicalName);
+    }
     await childRollback.assertParentIsolation();
     // The parent lookup can overlap an edit to this book. Keep its final
     // storage read next to the save, with only local checks in between.
@@ -13100,6 +13140,11 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
     assertChildRollbackCache(name, fingerprint, ...(restoring ? [restoring.originalFingerprint] : []));
     for (const dependent of dependents) {
       assertChildRollbackCache(dependent.name, dependent.writtenFingerprint);
+    }
+    for (const [canonicalName, uids] of requiredCanonicals) {
+      const cached = worldInfoCache.get(canonicalName);
+      const original = originalByName.get(canonicalName);
+      if (cached && !hasRollbackCanonicalEntries(cached, original, uids)) throw rollbackBookConflict(canonicalName);
     }
     return true;
   };
@@ -13173,6 +13218,10 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       for (const attempt of attempted.filter(item => !item.confirmed)) repairOwnCache(attempt);
       throw error;
     }
+    const withOriginalCause = isolationError => {
+      isolationError.cause = error;
+      return isolationError;
+    };
     const unresolved = new Map();
     const blockDependentRestores = name => {
       for (const dependent of dependentsByBook?.get(name) ?? []) {
@@ -13186,7 +13235,7 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
         if (!attempt.confirmed) possiblyChanged.delete(attempt.name);
       } catch (recoveryError) {
         repairOwnCache(attempt);
-        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw recoveryError;
+        if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw withOriginalCause(recoveryError);
         unresolved.set(attempt.name, recoveryError);
       }
     }
@@ -13207,7 +13256,10 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       let started = false;
       try {
         await withStmbWriteLane({ type: "lorebook", name: restore.name }, async () => {
-          const needsRestore = await prepareWrite(restore.name, restore.originalFingerprint, { restoring: attempt });
+          const needsRestore = await prepareWrite(restore.name, restore.originalFingerprint, {
+            restoring: attempt,
+            requiredCanonicals: canonicalsByBook?.get(restore.name),
+          });
           if (!needsRestore) return;
           started = true;
           await write(restore);
@@ -13216,7 +13268,7 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       } catch (recoveryError) {
         if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
           if (started && !restore.confirmed) repairOwnCache(restore);
-          throw recoveryError;
+          throw withOriginalCause(recoveryError);
         }
         let failure = recoveryError;
         if (started && !restore.confirmed) {
@@ -13224,7 +13276,7 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
             await reconcile(restore);
           } catch (readError) {
             repairOwnCache(restore);
-            if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw readError;
+            if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw withOriginalCause(readError);
             failure = readError;
           }
           if (restore.confirmed) {
@@ -13459,9 +13511,6 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     && !options.autoRollbackDeleteLastMemory
     && !options.autoRollbackRestorePreviousSidePrompts) return;
 
-  if (isChildChatRollback) {
-    deletion = { start: childBoundary, end: Number.MAX_SAFE_INTEGER, count: 0, isTail: true };
-  }
   const markers = getSceneMarkers() || {};
   const oldCheckpoint = markers.highestMemoryProcessed;
   if (!isChildChatRollback && (!Number.isFinite(oldCheckpoint) || deletion.start > oldCheckpoint)) return;
@@ -13473,6 +13522,19 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   const states = await loadMemoryRollbackLorebooks(settings, copyNames, { fromStorage: isChildChatRollback });
   assertChildIsolation?.();
   if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId) return;
+  const pendingUnhideStates = childGuard ? states.filter(state => {
+    const receipt = state.data[pendingChildRollbackKey];
+    return receipt?.version === 1 && receipt.chatId === chatId;
+  }) : [];
+  const pendingReceipts = pendingUnhideStates.map(state => state.data[pendingChildRollbackKey]);
+  const resume = childGuard
+    ? await readChildRollbackPlan(states, pendingReceipts, childBoundary, childGuard.parentChatId)
+    : null;
+  assertChildIsolation?.();
+  if (childGuard) {
+    childBoundary = resume?.plan.retainedBoundary ?? childBoundary;
+    deletion = { start: childBoundary, end: Number.MAX_SAFE_INTEGER, count: 0, isTail: true };
+  }
   const affectedPreview = states.flatMap(state => {
     const result = collectRollbackMemories(state.data, {
       chatId,
@@ -13527,6 +13589,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   if (options.autoRollbackDeleteLastMemory) {
     const dependencyIssues = [];
     for (const state of states) {
+      if (resume?.applied.has(state.name)) continue;
       const plan = collectConsolidationRollbackPlan(state.data, selectionsByBook.get(state.name));
       consolidationPlans.set(state.name, plan);
       consolidationParents.push(...plan.parents.map(parent => ({ state, parent, plan })));
@@ -13556,7 +13619,10 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     .filter(Boolean))
     .filter((range, index, all) => all.findIndex(candidate =>
       candidate.start === range.start && candidate.end === range.end) === index);
-  if (isChildChatRollback) rollbackRanges.push({ start: childBoundary, end: Number.MAX_SAFE_INTEGER });
+  if (isChildChatRollback) {
+    rollbackRanges.push({ start: childBoundary, end: Number.MAX_SAFE_INTEGER });
+    if (resume) rollbackRanges.push(...resume.plan.ranges);
+  }
   const deletedUnhideRanges = !isChildChatRollback && options.autoRollbackDeleteLastMemory
     ? getDeletedMessageRollbackUnhideRanges(rollbackRanges, deletion, chat.length) : [];
   const deletedUnhideFingerprint = deletedUnhideRanges.length > 0
@@ -13569,6 +13635,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   let legacySidePrompts = 0;
   if (options.autoRollbackRestorePreviousSidePrompts) {
     for (const state of states) {
+      if (resume?.applied.has(state.name)) continue;
       const plan = planSidePromptRestorations(state.data, { chatId, rollbackRanges });
       legacySidePrompts += plan.legacy.length;
       for (const item of plan.restorable) {
@@ -13577,11 +13644,14 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
         else if (result.reason === "entry-changed") skippedChangedSidePrompts++;
       }
     }
-    for (const state of states) reconcileSidePromptHistoryStates(state.data);
+    for (const state of states) {
+      if (!resume?.applied.has(state.name)) reconcileSidePromptHistoryStates(state.data);
+    }
   }
 
   const affectedOnlyMiddle = !deletion.isTail && scope === ROLLBACK_SCOPE_AFFECTED;
   for (const state of states) {
+    if (resume?.applied.has(state.name)) continue;
     applyLorebookRollback(state.data, {
       selectedMemoryUids: options.autoRollbackDeleteLastMemory
         ? selectionsByBook.get(state.name)
@@ -13599,24 +13669,43 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
     getLorebookDataFingerprint(state.data) !== state.originalFingerprint);
   let childSaveChecks;
   if (childGuard) {
-    const { ordered, dependentsByBook, issues } = orderLinkedRollbackWrites(states, changedStates);
+    const { ordered, dependentsByBook, canonicalsByBook, issues } = orderLinkedRollbackWrites(states, changedStates);
     if (issues.length > 0) throw new Error(issues.join("; "));
     changedStates = ordered;
-    childSaveChecks = { dependentsByBook, verifyStates: states };
+    childSaveChecks = { dependentsByBook, canonicalsByBook, verifyStates: states };
   }
-  // Keep recovery data in the same write as the deletions it describes. Chat
-  // metadata saves are debounced and cannot provide that guarantee.
-  const pendingUnhideKey = "STMB_pendingChildRollbackUnhide";
-  const pendingUnhideStates = isChildChatRollback ? states.filter(state =>
-    state.data[pendingUnhideKey]?.version === 1
-      && state.data[pendingUnhideKey].chatId === chatId) : [];
-  const unhideRanges = isChildChatRollback ? getChildRollbackUnhideRanges([
-    ...pendingUnhideStates.flatMap(state => state.data[pendingUnhideKey].ranges),
-    ...(options.autoRollbackDeleteLastMemory ? rollbackRanges : []),
-  ], childBoundary) : [];
-  if (unhideRanges.length > 0) {
+  const unhideRanges = childGuard ? getChildRollbackUnhideRanges(
+    resume?.plan.ranges ?? [
+      ...pendingReceipts.flatMap(receipt => receipt.ranges || []),
+      ...(options.autoRollbackDeleteLastMemory ? rollbackRanges : []),
+    ],
+    childBoundary,
+  ) : [];
+  // A plan travels with each changed book, even if no messages need unhiding.
+  // On reopen it permits only the exact before/after content already planned.
+  if (childGuard && (resume || changedStates.length > 0)) {
+    const rollbackPlan = resume?.plan ?? {
+      retainedBoundary: childBoundary,
+      parentChatId: childGuard.parentChatId,
+      ranges: unhideRanges,
+      chatPrefix: childBoundary > 0 ? await fingerprintRollbackChatPrefix(chat, childBoundary - 1) : null,
+      books: await Promise.all(states.map(async state => ({
+        name: state.name,
+        before: await fingerprintChildRollbackBook(state.originalData, pendingChildRollbackKey),
+        after: await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey),
+      }))),
+    };
+    if (childBoundary > 0 && !rollbackPlan.chatPrefix) throw rollbackBookConflict(states[0].name);
+    if (resume) {
+      for (const state of states) {
+        if (await fingerprintChildRollbackBook(state.data, pendingChildRollbackKey) !== resume.books.get(state.name).after) {
+          throw rollbackBookConflict(state.name);
+        }
+      }
+    }
+    assertChildIsolation();
     for (const state of changedStates) {
-      state.data[pendingUnhideKey] = { version: 1, chatId, ranges: unhideRanges };
+      state.data[pendingChildRollbackKey] = { version: 1, chatId, ranges: unhideRanges, rollbackPlan };
       if (!pendingUnhideStates.includes(state)) pendingUnhideStates.push(state);
     }
   }
@@ -13656,7 +13745,7 @@ async function executeMemoryAutoRollback({ chatKey, chatId, deletion, childBound
   if (pendingUnhideStates.length > 0) {
     const cleanupStates = states.filter(state => pendingUnhideStates.includes(state)).map(state => {
       const data = structuredClone(state.data);
-      delete data[pendingUnhideKey];
+      delete data[pendingChildRollbackKey];
       return { ...state, data, originalData: state.data,
         originalFingerprint: getLorebookDataFingerprint(state.data) };
     });
@@ -13739,6 +13828,7 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
   const copySignature = JSON.stringify(copyNames);
   const childRollback = {
     copyNames,
+    parentChatId,
     writeAttempted: false,
     assertIsolation() {
       if (getStmbChatKey() !== chatKey || getMemoryRollbackChatId() !== chatId || chat_metadata !== metadata
@@ -13772,6 +13862,7 @@ async function executeChildChatAutoRollback({ chatId, boundary }) {
     childRollbackIsolationWarnings.delete(JSON.stringify([chatKey, true]));
   } catch (error) {
     if (error?.code === "STMB_CHILD_ROLLBACK_ISOLATION") {
+      if (error.cause) console.error("STMemoryBooks: Branch/checkpoint rollback recovery lost isolation after a save error:", error);
       warnChildRollbackIsolation(chatKey, childRollback.writeAttempted);
       return;
     }

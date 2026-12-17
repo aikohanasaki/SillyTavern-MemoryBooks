@@ -100,9 +100,13 @@ export async function fingerprintRollbackChatPrefix(messages, end) {
         message?.mes ?? null,
         message?.swipe_id ?? null,
     ]);
-    const bytes = new TextEncoder().encode(JSON.stringify(identity));
+    return digestRollbackEvidence(JSON.stringify(identity));
+}
+
+async function digestRollbackEvidence(value) {
+    const bytes = new TextEncoder().encode(value);
     if (!globalThis.crypto?.subtle) {
-        // FNV-1a detects accidental chat changes on HTTP/LAN installations.
+        // Detect accidental changes on HTTP/LAN installations too.
         // Prefix the non-cryptographic hash so it cannot match a SHA-256 record.
         let hash = 0xcbf29ce484222325n;
         for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
@@ -129,6 +133,22 @@ export function fingerprintRollbackEntry(entry, { excludeSidePromptSnapshot = fa
     const copy = clone(entry);
     if (excludeSidePromptSnapshot) delete copy[SIDE_PROMPT_SNAPSHOT_KEY];
     return JSON.stringify(stableValue(copy));
+}
+
+/** Store compact evidence for retrying an interrupted branch rollback. */
+export function fingerprintChildRollbackBook(data, receiptKey) {
+    const content = { ...data };
+    delete content[receiptKey];
+    return digestRollbackEvidence(fingerprintRollbackEntry(content));
+}
+
+export function hasRollbackCanonicalEntries(data, originalData, requiredUids) {
+    const entriesByUid = entries => new Map(Object.entries(entries || {})
+        .map(([key, entry]) => [getEntryUid(entry, key), entry]));
+    const current = entriesByUid(data?.entries);
+    const original = entriesByUid(originalData?.entries);
+    return Array.from(requiredUids).every(uid => current.has(uid) && original.has(uid)
+        && fingerprintRollbackEntry(current.get(uid)) === fingerprintRollbackEntry(original.get(uid)));
 }
 
 /** Remap copied Side Prompt history and rollback snapshots to the child chat. */
@@ -345,6 +365,7 @@ export function validateAndExpandLinkedRollbackSelections(states, selectionsByBo
 export function orderLinkedRollbackWrites(states, changedStates) {
     const deletedByBook = new Map();
     const dependentsByBook = new Map();
+    const canonicalsByBook = new Map();
     for (const state of changedStates) {
         const retained = new Set(Object.entries(state.data?.entries || {})
             .map(([key, entry]) => getEntryUid(entry, key)));
@@ -352,6 +373,7 @@ export function orderLinkedRollbackWrites(states, changedStates) {
             .map(([key, entry]) => getEntryUid(entry, key)).filter(uid => !retained.has(uid)));
         deletedByBook.set(state.name, deleted);
         dependentsByBook.set(state.name, new Set());
+        canonicalsByBook.set(state.name, new Map());
     }
 
     for (const state of states) {
@@ -363,7 +385,12 @@ export function orderLinkedRollbackWrites(states, changedStates) {
             if (!deletedByBook.get(state.name)?.has(uid)) {
                 return { issues: [`Deleting canonical entry ${canonicalUid} in ${canonicalBook} would leave linked entry ${uid} in ${state.name}`] };
             }
-            if (state.name !== canonicalBook) dependentsByBook.get(canonicalBook).add(state.name);
+            if (state.name !== canonicalBook) {
+                dependentsByBook.get(canonicalBook).add(state.name);
+                const canonicals = canonicalsByBook.get(state.name);
+                if (!canonicals.has(canonicalBook)) canonicals.set(canonicalBook, new Set());
+                canonicals.get(canonicalBook).add(canonicalUid);
+            }
         }
     }
 
@@ -381,7 +408,7 @@ export function orderLinkedRollbackWrites(states, changedStates) {
         ordered.push(next);
         planned.add(next.name);
     }
-    return { ordered, dependentsByBook, issues: [] };
+    return { ordered, dependentsByBook, canonicalsByBook, issues: [] };
 }
 
 export function collectConsolidationRollbackPlan(lorebookData, selectedMemoryUids) {

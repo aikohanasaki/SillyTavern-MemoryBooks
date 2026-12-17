@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { hasCompletedChildRollback } from './branchLorebooks.js';
-import { getChildRollbackUnhideRanges, orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections } from './memoryRollback.js';
+import {
+    applyLorebookRollback, collectRollbackMemories, fingerprintChildRollbackBook, fingerprintRollbackChatPrefix,
+    getChildRollbackUnhideRanges, hasRollbackCanonicalEntries, orderLinkedRollbackWrites,
+    validateAndExpandLinkedRollbackSelections,
+} from './memoryRollback.js';
 
 const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
 const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
@@ -25,7 +29,8 @@ class CloneOnReadCache extends Map {
 
 function harness() {
     const state = {
-        chat: 'child', commands: [], saves: [], stopAfter: null, switchOnSave: false,
+        chat: 'child', messages: Array.from({ length: 37 }, (_, i) => ({ mes: `message ${i}` })),
+        commands: [], saves: [], logs: [], stopAfter: null, switchOnSave: false,
         warnings: [], errors: [], events: [], memoryCountRefreshes: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
         metadata: { main_chat: 'parent', world_info: 'Stale Chat Book' },
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
@@ -55,7 +60,7 @@ function harness() {
         return { ok: true, status: 200 };
     };
     const context = vm.createContext({
-        structuredClone, deepClone: structuredClone, console: { error() {}, warn() {} }, Number, Date, Map, Set,
+        structuredClone, deepClone: structuredClone, console: { error: (...args) => state.logs.push(args), warn() {} }, Number, Date, Map, Set,
         AbortController, setTimeout, clearTimeout, PROGRESS_TIMEOUT_MS: 30,
         ROLLBACK_SCOPE_AFFECTED: 'affected',
         initializeSettings: () => ({ moduleSettings: {
@@ -63,7 +68,7 @@ function harness() {
             autoRollbackUpdateLastProcessed: state.updateCheckpoint === true, autoRollbackApplyToBranches: true,
             manualModeEnabled: true, copyMemoryBooksOnBranch: !state.copyDisabled,
         } }),
-        METADATA_KEY: 'world_info',
+        METADATA_KEY: 'world_info', chat: state.messages,
         getCurrentManualLorebookResolution: () => ({ lorebookName: state.selectedBook, source: state.primarySource }),
         createManualGroupLorebookBindingSnapshot: () => ({ bindings: state.groupBindings, locksByMemberKey: state.groupLocks }),
         getCurrentMemoryBooksContext: () => ({}),
@@ -90,13 +95,19 @@ function harness() {
             }
         },
         // Model two selected disjoint ranges, including selection expansion.
-        collectRollbackMemories: data => ({ selected: Object.values(data.entries).map(entry => ({ uid: String(entry.uid) })), ambiguous: [] }),
+        collectRollbackMemories: (data, options) => state.useRealSelection
+            ? collectRollbackMemories(data, options)
+            : { selected: Object.values(data.entries).map(entry => ({ uid: String(entry.uid) })), ambiguous: [] },
         orderLinkedRollbackWrites, validateAndExpandLinkedRollbackSelections, computeRollbackCheckpoint: () => null,
         collectConsolidationRollbackPlan: () => ({ parents: [], issues: [] }),
         confirmConsolidationRollback: async () => true, revalidateMemoryRollbackLorebooks: async () => {},
         getRangeFromMemoryEntry: entry => ({ start: entry.start, end: entry.end }),
         isRollbackBaseMemory: () => true,
-        applyLorebookRollback: data => { data.entries = {}; },
+        applyLorebookRollback: (data, options) => {
+            if (state.useRealSelection) return applyLorebookRollback(data, options);
+            data.entries = {};
+        },
+        fingerprintChildRollbackBook, fingerprintRollbackChatPrefix, hasRollbackCanonicalEntries,
         getLorebookDataFingerprint: JSON.stringify, getChildRollbackUnhideRanges,
         withStmbWriteLane: async (_identity, task) => {
             firstReadInLane = true;
@@ -155,7 +166,7 @@ function harness() {
         translate: (_fallback, key) => key,
     });
     vm.runInContext(implementation, context);
-    state.run = () => context.executeChildChatAutoRollback({ chatId: 'child', boundary: 37 });
+    state.run = () => context.executeChildChatAutoRollback({ chatId: 'child', boundary: state.messages.length });
     state.queueBehind = promise => memoryRollbackChains.set('child', promise);
     return state;
 }
@@ -476,8 +487,9 @@ test('refuses compensation when the parent binds the copy inside its write lane'
     state.groupBindings = { Alice: 'companion' };
     state.verifiedNames = ['book', 'companion'];
     state.extraBooks.companion = { entries: { 1: { uid: 1, start: 11, end: 12 } } };
+    const saveError = new Error('companion write failed');
     state.beforeBookWrite = name => {
-        if (name === 'companion') throw new Error('companion write failed');
+        if (name === 'companion') throw saveError;
     };
     state.beforeBookRead = name => {
         if (name === 'book' && state.reads.filter(read => read === 'book').length === 2) state.parentNames = ['book'];
@@ -486,6 +498,7 @@ test('refuses compensation when the parent binds the copy inside its write lane'
     assert.deepEqual(state.warnings, [interruptedWarning]);
     assert.deepEqual(state.writtenBooks, ['book']);
     assert.ok(state.disk[receiptKey]);
+    assert.equal(state.logs[0]?.[1]?.cause, saveError);
 });
 
 test('reports when the server silently rejects a compensation save', async () => {
@@ -921,3 +934,119 @@ for (const phase of ['reconciliation', 'compensation']) {
         assert.doesNotMatch(state.errors[0], /independent/);
     });
 }
+
+
+function inheritedMemory(uid, start, end) {
+    return { uid, start, end, stmemorybooks: true, STMB_chatId: 'child', STMB_start: start, STMB_end: end };
+}
+
+async function openInterruptedBooks() {
+    const state = harness();
+    state.useRealSelection = true;
+    state.groupBindings = { Alice: 'zother' };
+    state.verifiedNames = ['book', 'zother'];
+    state.disk = { entries: { 1: inheritedMemory(1, 37, 39) } };
+    state.extraBooks.zother = { entries: { 2: inheritedMemory(2, 39, 41) } };
+    state.switchOnSave = true;
+    await state.run();
+    state.chat = 'child';
+    state.switchOnSave = false;
+    return state;
+}
+
+function appendChildMessages(state) {
+    state.messages.push(...Array.from({ length: 10 }, (_, i) => ({ mes: `new message ${i}` })));
+}
+
+test('partial branch rollback keeps the original cutoff without any unhide ranges', async () => {
+    const state = await openInterruptedBooks();
+    const firstReceipt = structuredClone(state.disk[receiptKey]);
+    assert.deepEqual(state.writtenBooks, ['book']);
+
+    appendChildMessages(state);
+    await state.run();
+    assert.deepEqual(state.extraBooks.zother.entries, {});
+    assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+    assert.deepEqual(firstReceipt.ranges, []);
+    assert.equal(state.disk[receiptKey], undefined);
+    assert.equal(state.extraBooks.zother[receiptKey], undefined);
+    assert.deepEqual(state.commands, []);
+});
+
+for (const change of ['new Memory in saved book', 'new Memory in pending book', 'shorter chat', 'different active copy', 'different rollback settings']) {
+    test(`interrupted rollback refuses a changed retry with ${change}`, async () => {
+        const state = await openInterruptedBooks();
+        appendChildMessages(state);
+        if (change === 'new Memory in saved book') state.disk.entries[3] = inheritedMemory(3, 42, 45);
+        if (change === 'new Memory in pending book') state.extraBooks.zother.entries[3] = inheritedMemory(3, 42, 45);
+        if (change === 'shorter chat') state.messages.splice(36);
+        if (change === 'different rollback settings') state.deleteMemories = false;
+        if (change === 'different active copy') {
+            state.verifiedNames.push('replacement');
+            state.groupBindings.Alice = 'replacement';
+            state.extraBooks.replacement = { entries: { 2: inheritedMemory(2, 39, 41) } };
+        }
+        const before = structuredClone({ book: state.disk, extraBooks: state.extraBooks });
+        await state.run();
+        assert.deepEqual(state.writtenBooks, ['book']);
+        assert.deepEqual({ book: state.disk, extraBooks: state.extraBooks }, before);
+        assert.deepEqual(state.commands, []);
+        assert.match(state.errors[0], /STMemoryBooks_AutoRollback_Conflict/);
+        assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+    });
+}
+
+for (const canonicalChange of ['canonical removed', 'unrelated edit']) {
+    test(`dependent compensation rechecks a restored canonical after ${canonicalChange}`, async () => {
+        const state = linkedBooks('book');
+        const originalDependent = structuredClone(state.extraBooks.zcompanion);
+        let failOnce = true;
+        state.beforeStoredRead = name => {
+            if (!failOnce || name !== 'book' || !state.writtenBooks.includes(name)) return;
+            failOnce = false;
+            return { ok: false, status: 500 };
+        };
+        state.beforeBookRead = name => {
+            if (name !== 'zcompanion' || state.writtenBooks.length !== 3) return;
+            if (canonicalChange === 'canonical removed') state.disk.entries = {};
+            else state.disk.unrelated = true;
+        };
+        await state.run();
+        assert.deepEqual(state.commands, []);
+        if (canonicalChange === 'canonical removed') {
+            assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book']);
+            assert.ok(state.extraBooks.zcompanion[receiptKey]);
+            assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed/);
+        } else {
+            assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book', 'zcompanion']);
+            assert.deepEqual(state.extraBooks.zcompanion, originalDependent);
+            assert.equal(state.disk.unrelated, true);
+        }
+    });
+}
+
+
+test('a legacy unhide-only receipt still replays and clears', async () => {
+    const state = harness();
+    state.disk = { entries: {}, [receiptKey]: { version: 1, chatId: 'child', ranges: [{ start: 10, end: 12 }] } };
+    await state.run();
+    assert.deepEqual(state.commands, ['/unhide 10-12']);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.equal(state.disk[receiptKey], undefined);
+});
+
+test('compensation can restore a link to a canonical that was never written', async () => {
+    const state = linkedBooks('zcompanion');
+    const originalDependent = structuredClone(state.disk);
+    const canonical = structuredClone(state.extraBooks.zcompanion);
+    state.groupBindings.Bob = 'independent';
+    state.verifiedNames.push('independent');
+    state.extraBooks.independent = { entries: { 3: inheritedMemory(3, 37, 39) } };
+    state.beforeBookWrite = name => name === 'independent' ? 'ignored' : undefined;
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['book', 'independent', 'book']);
+    assert.deepEqual(state.disk, originalDependent);
+    assert.deepEqual(state.extraBooks.zcompanion, canonical);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+});
