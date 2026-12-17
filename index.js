@@ -737,20 +737,25 @@ function canSaveBranchBindings(parentChatId, parentMetadata) {
     && fingerprintRegenerationValue(localParent) === fingerprintRegenerationValue(parentMetadata);
 }
 
-async function reloadBranchSourceBook(name, original) {
+async function readBranchSourceBook(name, previousStored = null) {
   const stored = await readBranchStorageJson("/api/worldinfo/get", { name });
   // The host also returns empty entries for a missing book.
   // A previously nonempty book coming back empty is unconfirmed.
   const entries = stored?.entries;
   if (!entries || typeof entries !== "object" || Array.isArray(entries)
-    || (Object.keys(original?.entries || {}).length > 0 && Object.keys(entries).length === 0)) {
+    || (Object.keys(previousStored?.entries || {}).length > 0 && Object.keys(entries).length === 0)) {
     throw new Error(`Could not confirm the source Memory Book "${name}" in storage.`);
   }
   const cached = worldInfoCache.get(name);
   if (cached) {
     const current = fingerprintRegenerationValue(cached);
-    if (current !== fingerprintRegenerationValue(original) && current !== fingerprintRegenerationValue(stored)) {
-      throw new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
+    // A matching earlier disk read can identify a stale cache on recheck.
+    // On the initial read, a divergence could be an unsaved edit.
+    if (current !== fingerprintRegenerationValue(stored)
+      && (!previousStored || current !== fingerprintRegenerationValue(previousStored))) {
+      const error = new Error(`The source Memory Book "${name}" has a local edit that differs from storage.`);
+      error.code = "STMB_BRANCH_SOURCE_CONFLICT";
+      throw error;
     }
   }
   return stored;
@@ -778,12 +783,16 @@ function getBranchLorebookController() {
         .map(member => [member.id, member.lorebookName]),
     ),
     getWorldNames: () => world_names || [],
-    loadWorldInfo,
-    reloadWorldInfo: reloadBranchSourceBook,
+    loadWorldInfo: readBranchSourceBook,
     saveWorldInfo,
     updateWorldInfoList,
     saveMetadata,
-    getEffectiveLorebookName,
+    getEffectiveLorebookName: () => {
+      const ref = getCurrentStmbChatRef();
+      const group = getCurrentBranchGroup(ref);
+      const deferSelection = ref.type === "group" && (!group || isLegacyBranchGroup(group));
+      return getEffectiveLorebookName({ deferSelection });
+    },
     getLockedLorebookName: () => {
       const resolution = getCurrentManualLorebookResolution({ settings: initializeSettings() });
       return resolution.source === "character-lock" ? resolution.lorebookName : "";

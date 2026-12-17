@@ -368,9 +368,8 @@ function getOwnedSkipSignature(metadata) {
 export function createBranchLorebookController(dependencies) {
     const deps = dependencies || {};
     let previousSnapshot = null;
-    const checkingOwnership = new WeakSet();
     const processingBranches = new WeakSet();
-    const ownershipRetries = new WeakMap();
+    const branchRetries = new Map();
     const warnedRollbackRefusals = new Map();
 
     function translate(fallback, key) {
@@ -498,15 +497,16 @@ export function createBranchLorebookController(dependencies) {
         return !!parent && sourceNames.every(name => !parent.books.has(normalizeName(name)));
     }
 
-    function warnUnconfirmedOwnership(error) {
-        deps.logger?.warn?.('STMemoryBooks: Could not save branch Memory Book ownership:', error);
+    function warnUnconfirmedBranchSave(error) {
+        deps.logger?.warn?.('STMemoryBooks: Could not confirm the branch Memory Book update:', error);
         notify('warning', translate(
             'Failed to save settings. Please try again.',
             'STMemoryBooks_FailedToSaveSettings',
         ));
     }
 
-    async function saveOwnedSkip(metadata, current, marker, bindings, stillSameSelection, expectUpdatedSelection) {
+    async function saveOwnedSkip(metadata, current, marker, bindings, selection) {
+        const { stillSameSelection, expectUpdatedSelection, rememberBranchRetry } = selection;
         const stmbData = getStmbMetadata(metadata, { create: true });
         const priorMarker = stmbData[BRANCH_LOREBOOK_METADATA_KEY];
         // A retry can restore a previously cleared binding. Keep it even if the marker save fails.
@@ -525,15 +525,13 @@ export function createBranchLorebookController(dependencies) {
             if (!confirmed) throw new Error('The branch bindings and ownership marker were not confirmed in storage.');
         } catch (error) {
             if (error?.code === 'STMB_BRANCH_CHAT_CHANGED') throw error;
-            if (stillSameSelection()) warnUnconfirmedOwnership(error);
+            if (stillSameSelection()) warnUnconfirmedBranchSave(error);
         } finally {
             if (!confirmed && stmbData[BRANCH_LOREBOOK_METADATA_KEY] === tentativeMarker) {
                 const canRetry = isActiveChat(current) && stillSameSelection();
                 if (priorMarker === undefined) delete stmbData[BRANCH_LOREBOOK_METADATA_KEY];
                 else stmbData[BRANCH_LOREBOOK_METADATA_KEY] = priorMarker;
-                if (canRetry) {
-                    ownershipRetries.set(metadata, getBranchSelectionSignature(captureBranchSelection()));
-                }
+                if (canRetry) rememberBranchRetry();
             }
         }
         if (confirmed) deps.logger?.info?.('STMemoryBooks: Branch already owns its Memory Books; nothing copied:', bindings.sourceNames);
@@ -566,53 +564,32 @@ export function createBranchLorebookController(dependencies) {
         ));
     }
 
-    async function recheckOwnedBranch(previous, current) {
-        const metadata = deps.getChatMetadata?.();
-        const bindings = resolveActiveLorebookBindings(current);
-        if (!metadata || typeof metadata !== 'object' || !bindings || !isActiveChat(current)
-            || checkingOwnership.has(metadata)) return;
-
-        const originalSelection = getBranchSelectionSignature(current);
-        const bindingSignature = getOwnershipBindingSignature(current.mainChat, bindings);
-        checkingOwnership.add(metadata);
-        try {
-            if (current.branchMarker.checkedBindingSignature !== bindingSignature) {
-                await processBranch(previous, current, { bindings });
-                return;
-            }
-
-            const parent = await loadParentBindings(current.mainChat);
-            if (!isActiveChat(current) || deps.getChatMetadata?.() !== metadata
-                || getBranchSelectionSignature(captureBranchSelection()) !== originalSelection) return;
-            // A failed lookup can reuse evidence for the same parent and set of books.
-            if (!parent || areBooksSeparateFromParent(parent, bindings.sourceNames)) return;
-            await processBranch(previous, current, { bindings, sharedParent: parent });
-        } finally {
-            checkingOwnership.delete(metadata);
-        }
-    }
-
-    async function processBranch(previous, current, { bindings: selectedBindings, sharedParent = null } = {}) {
+    async function processBranch(previous, current, selectedBindings = null) {
         const metadata = deps.getChatMetadata?.();
         if (!metadata || processingBranches.has(metadata)) return;
+        const chatKey = deps.getChatKey?.() || current.chatId;
         processingBranches.add(metadata);
-        ownershipRetries.delete(metadata);
+        branchRetries.delete(chatKey);
         const parentChatId = selectedBindings ? current.mainChat : String(
             (current.branchMarker?.branchChatId === current.chatId
                 ? current.branchMarker.parentChatId
                 : current.mainChat === previous.chatId ? previous.chatId : current.mainChat) ||
             previous.chatId || '',
         ).trim();
+        const checkedParentChatId = current.mainChat || parentChatId;
+        const reusingSkip = selectedBindings && current.branchMarker.checkedBindingSignature
+            === getOwnershipBindingSignature(checkedParentChatId, selectedBindings);
+        const notifyCopying = () => notify(
+            'info',
+            translate(
+                'Copying branch Memory Books. Please do not switch chats until this finishes.',
+                'STMemoryBooks_BranchCopyWorking',
+            ),
+            { timeOut: 0, extendedTimeOut: 0 },
+        );
         let progressNotification;
         try {
-            progressNotification = notify(
-                'info',
-                translate(
-                    'Copying branch Memory Books. Please do not switch chats until this finishes.',
-                    'STMemoryBooks_BranchCopyWorking',
-                ),
-                { timeOut: 0, extendedTimeOut: 0 },
-            );
+            if (!reusingSkip) progressNotification = notifyCopying();
             // Resolve the primary book through STMB's established manual/chat-bound
             // selection path. Recapture afterward because manual selection may update
             // the child chat's metadata before returning.
@@ -633,7 +610,8 @@ export function createBranchLorebookController(dependencies) {
                 && String(resolvedPrimary || '').trim() !== livePrimary) return;
 
             // The live selection may be cleared when retryBindings supplies the book to restore.
-            let expectedSelection = getBranchSelectionSignature(live);
+            const initialSelection = getBranchSelectionSignature(live);
+            let expectedSelection = initialSelection;
             const stillSameSelection = () => {
                 assertActiveChat(current);
                 return deps.getChatMetadata?.() === metadata
@@ -642,13 +620,33 @@ export function createBranchLorebookController(dependencies) {
             const expectUpdatedSelection = () => {
                 expectedSelection = getBranchSelectionSignature(captureBranchSelection(current.chatId));
             };
+            const rememberBranchRetry = () => {
+                // A reopen can reload either the original disk state or a later local selection.
+                branchRetries.set(chatKey, [initialSelection, getBranchSelectionSignature(captureBranchSelection())]);
+            };
+            const deferBranch = error => {
+                rememberBranchRetry();
+                warnUnconfirmedBranchSave(error);
+            };
+            let parent = null;
+            const parentMatchesLocalGroup = () => {
+                if (deps.canSaveBranchBindings?.(checkedParentChatId, parent?.metadata) !== false) return true;
+                deferBranch(new Error('The stored group parent metadata could not be matched to this tab.'));
+                return false;
+            };
+            const verifyParentForSave = async () => {
+                // The legacy host saves the whole group record even for a failed or unbound branch.
+                if (deps.requiresFreshParentForSave?.()) parent = await loadParentBindings(checkedParentChatId);
+                return stillSameSelection() && parentMatchesLocalGroup();
+            };
             const bindings = selectedBindings
                 || resolveActiveLorebookBindings(live, resolvedPrimary)
                 || (current.branchMarker?.status === 'failed'
                     ? cloneValue(current.branchMarker.retryBindings || null)
                     : null);
             if (!bindings) {
-                setMarker(deps.getChatMetadata?.() || {}, {
+                if (!await verifyParentForSave()) return;
+                setMarker(metadata, {
                     status: 'skipped',
                     parentChatId,
                     branchChatId: current.chatId,
@@ -669,21 +667,7 @@ export function createBranchLorebookController(dependencies) {
             }
 
             let mappings = [];
-            const checkedParentChatId = current.mainChat || parentChatId;
-            let parent = sharedParent;
-            let checkedParent = !!sharedParent;
-            const parentMatchesLocalGroup = () => {
-                if (!checkedParent || deps.canSaveBranchBindings?.(checkedParentChatId, parent?.metadata) !== false) return true;
-                ownershipRetries.set(metadata, expectedSelection);
-                warnUnconfirmedOwnership(new Error('The stored group parent metadata could not be matched to this tab.'));
-                return false;
-            };
-            const verifyParentForSave = async () => {
-                if (checkedParent && deps.requiresFreshParentForSave?.()) {
-                    parent = await loadParentBindings(checkedParentChatId);
-                }
-                return stillSameSelection() && parentMatchesLocalGroup();
-            };
+            let recheckingSource = !!reusingSkip;
             try {
                 const sourceDataByName = new Map();
                 for (const sourceName of bindings.sourceNames) {
@@ -708,31 +692,23 @@ export function createBranchLorebookController(dependencies) {
                         return isLorebookOwnedByChat(data, current.chatId, checkedParentChatId)
                             && !hasPendingChildUnhide(data, current.chatId, recoveryBoundary);
                     });
-                const needsParentLookup = !sharedParent && entriesSupportOwnership();
-                if (needsParentLookup) {
+                if (reusingSkip || entriesSupportOwnership()) {
                     parent = await loadParentBindings(checkedParentChatId);
-                    checkedParent = true;
                     if (!stillSameSelection()) return;
-                }
-                // SillyTavern 1.14 saves a whole group record. Stop before any
-                // writes when the parent record already conflicts with this tab.
-                if (!parentMatchesLocalGroup()) return;
-                if (checkedParent) {
+                    // A temporary parent-read failure leaves an already bound book in place.
+                    if (reusingSkip && !parent) return;
+                    if (!parentMatchesLocalGroup()) return;
                     // The source books may have changed while the parent was read.
-                    try {
-                        for (const name of bindings.sourceNames) {
-                            const data = await deps.reloadWorldInfo(name, sourceDataByName.get(name));
-                            if (!stillSameSelection()) return;
-                            sourceDataByName.set(name, data);
-                        }
-                    } catch (error) {
+                    recheckingSource = true;
+                    for (const name of bindings.sourceNames) {
+                        const data = await deps.loadWorldInfo(name, sourceDataByName.get(name));
                         if (!stillSameSelection()) return;
-                        ownershipRetries.set(metadata, expectedSelection);
-                        warnUnconfirmedOwnership(error);
-                        return;
+                        sourceDataByName.set(name, data);
                     }
                 }
+                recheckingSource = false;
                 if (areBooksSeparateFromParent(parent, bindings.sourceNames) && entriesSupportOwnership()) {
+                    if (reusingSkip) return;
                     if (!await verifyParentForSave()) return;
                     if (areBooksSeparateFromParent(parent, bindings.sourceNames)) {
                         await saveOwnedSkip(metadata, current, {
@@ -744,11 +720,12 @@ export function createBranchLorebookController(dependencies) {
                             branchChatId: current.chatId,
                             skippedAt: new Date().toISOString(),
                             mappings: [],
-                        }, bindings, stillSameSelection, expectUpdatedSelection);
+                        }, bindings, { stillSameSelection, expectUpdatedSelection, rememberBranchRetry });
                         return;
                     }
                 }
 
+                if (reusingSkip) progressNotification = notifyCopying();
                 const plan = planBranchLorebookCopies(
                     bindings.sourceNames,
                     current.branchMarker,
@@ -779,7 +756,7 @@ export function createBranchLorebookController(dependencies) {
                     ));
                 }
 
-                if (checkedParent && !await verifyParentForSave()) return;
+                if (!await verifyParentForSave()) return;
                 const chatMetadata = deps.getChatMetadata?.() || {};
                 applyBranchLorebookBindings(chatMetadata, bindings, copyNameBySource);
                 setMarker(chatMetadata, {
@@ -820,10 +797,17 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 if (!stillSameSelection()) return;
+                if (recheckingSource || error?.code === 'STMB_BRANCH_SOURCE_CONFLICT') {
+                    deferBranch(error);
+                    return;
+                }
                 deps.logger?.error?.('STMemoryBooks: Failed to copy branch Memory Books:', error);
-                const persistFailure = !checkedParent || await verifyParentForSave();
+                const persistFailure = await verifyParentForSave();
                 if (!stillSameSelection()) return;
                 const failureSaved = await saveFailureState(previous, current, bindings, error, mappings, persistFailure);
+                if (!persistFailure && isActiveChat(current) && deps.getChatMetadata?.() === metadata) {
+                    rememberBranchRetry();
+                }
                 if (!failureSaved) notify('warning', createActiveChatChangedError().message);
             }
         } catch (error) {
@@ -874,8 +858,9 @@ export function createBranchLorebookController(dependencies) {
             const autoRollbackChild = isChildChatForAutoRollback(current);
             const alreadyCopied = !!getVerifiedCopyNames(current);
             const checkedOwnership = hasCheckedOwnership(current);
-            const retryOwnership = current.copyEnabled
-                && ownershipRetries.get(metadata) === getBranchSelectionSignature(current);
+            const chatKey = deps.getChatKey?.() || current.chatId;
+            const retryBranch = current.copyEnabled
+                && branchRetries.get(chatKey)?.includes(getBranchSelectionSignature(current));
             const alreadySkipped = current.branchMarker?.status === 'skipped'
                 && String(current.branchMarker.branchChatId || '') === current.chatId
                 && (current.branchMarker.reason !== 'already-owned' || checkedOwnership);
@@ -887,10 +872,11 @@ export function createBranchLorebookController(dependencies) {
                 return false;
             }
             if (autoRollbackChild && checkedOwnership) {
-                await recheckOwnedBranch(previous || current, current);
+                const bindings = resolveActiveLorebookBindings(current);
+                if (bindings) await processBranch(previous || current, current, bindings);
             } else if (autoRollbackChild && !alreadyCopied && !alreadySkipped) {
                 await processBranch(previous || current, current);
-            } else if (!alreadySkipped && (retryOwnership || shouldCopyForChatChange(previous, current))) {
+            } else if (!alreadySkipped && (retryBranch || shouldCopyForChatChange(previous, current))) {
                 await processBranch(previous || current, current);
             }
             const refreshed = capture();
@@ -903,7 +889,7 @@ export function createBranchLorebookController(dependencies) {
                 }
             }
             previousSnapshot = capture();
-            return autoRollbackChild || retryOwnership || shouldCopyForChatChange(previous, current);
+            return autoRollbackChild || retryBranch || shouldCopyForChatChange(previous, current);
         },
     };
 }

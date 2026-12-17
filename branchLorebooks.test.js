@@ -287,12 +287,12 @@ function createHarness({
         }),
         isGroupChat: () => group,
         getWorldNames: () => Array.from(books.keys()),
-        loadWorldInfo: typeof loadWorldInfo === 'function'
-            ? name => loadWorldInfo(name, state, books)
-            : async name => books.get(name) || null,
-        reloadWorldInfo: typeof reloadWorldInfo === 'function'
-            ? (name, original) => reloadWorldInfo(name, original, books)
-            : async name => structuredClone(books.get(name)),
+        loadWorldInfo: async (name, previousStored) => {
+            if (previousStored) return reloadWorldInfo
+                ? reloadWorldInfo(name, previousStored, books)
+                : structuredClone(books.get(name));
+            return loadWorldInfo ? loadWorldInfo(name, state, books) : books.get(name) || null;
+        },
         saveWorldInfo: async (name, data) => books.set(name, structuredClone(data)),
         updateWorldInfoList: typeof updateWorldInfoList === 'function'
             ? () => updateWorldInfoList(state, books)
@@ -340,9 +340,9 @@ function createHarness({
         setManualMode(value) {
             activeManualMode = !!value;
         },
-        switchChat(chatId, metadata = {}) {
+        switchChat(chatId, metadata = {}, groupMode = false) {
             state = { chatId, metadata, messages: [] };
-            group = false;
+            group = groupMode;
         },
         get metadataSaveCount() { return metadataSaveCount; },
         get childReadyCount() { return childReadyCount; },
@@ -722,6 +722,26 @@ test('copies the original child book once when its parent later binds it', async
     assert.equal(parentReads, 2);
     assert.equal(harness.books.size, 2);
     assert.equal(harness.metadataSaveCount, 2);
+});
+
+test('rechecks a previously owned book after its parent wrote there and then switched books', async () => {
+    const name = 'Own Book';
+    const harness = createHarness({
+        parentMetadata: { world_info: 'Parent Book' },
+        worlds: { [name]: { entries: { 1: { STMB_chatId: 'Old Branch' } } } },
+    });
+    const child = { main_chat: 'Parent', world_info: name };
+    harness.switchChat('Old Branch', child);
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(child.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, 'skipped');
+
+    harness.books.get(name).entries[2] = { STMB_chatId: 'Parent', content: 'Parent wrote here' };
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.equal(child.world_info, 'Own Book Branch 1');
+    assert.equal(harness.books.get(name).entries[2].STMB_chatId, 'Parent');
+    assert.equal(harness.books.get(child.world_info).entries[2].content, 'Parent wrote here');
+    assert.equal(harness.childReadyCount, 1);
 });
 
 test('leaves the unchanged manual book bound after a temporary parent read failure', async () => {
@@ -1274,6 +1294,41 @@ test('a rejected copy binding save never leaves a rollback-ready marker when the
     assert.equal(harness.childReadyCount, 0);
 });
 
+for (const path of ['parent-owned source', 'missing source', 'no binding']) {
+    test(`blocks a stale legacy group metadata write for a ${path} and can retry`, async () => {
+        let stale = true;
+        let parentReads = 0;
+        const bookName = path === 'no binding' ? undefined : 'Source';
+        const harness = createHarness({
+            parentMetadata: {},
+            worlds: path === 'parent-owned source' ? { Source: { entries: { 1: { STMB_chatId: 'Parent' } } } } : {},
+            loadChatMetadata: async () => {
+                parentReads++;
+                return { world_info: stale ? 'Updated Parent Book' : 'Cached Parent Book' };
+            },
+            canSaveBranchBindings: (_parent, stored) => stored?.world_info === 'Cached Parent Book',
+            requiresFreshParentForSave: () => true,
+            isGroup: true,
+            autoRollback: false,
+        });
+        harness.setBranch({ world_info: bookName });
+        const childOnDisk = structuredClone(harness.state.metadata);
+        await harness.controller.handleChatChanged('Parent - Branch #1');
+        assert.equal(harness.metadataSaveCount, 0);
+        assert.equal(parentReads, 1);
+
+        stale = false;
+        harness.switchChat('Unrelated Chat');
+        await harness.controller.handleChatChanged('Unrelated Chat');
+        harness.switchChat('Parent - Branch #1', childOnDisk, true);
+        await harness.controller.handleChatChanged('Parent - Branch #1');
+        assert.equal(harness.metadataSaveCount, 1);
+        assert.equal(parentReads, 2);
+        const expected = path === 'parent-owned source' ? 'completed' : path === 'missing source' ? 'failed' : 'skipped';
+        assert.equal(harness.state.metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].status, expected);
+    });
+}
+
 test('silent skip save failure keeps the restored binding and the prior stored marker retryable', async () => {
     const metadata = { world_info: 'Own Book', main_chat: 'Parent' };
     const harness = createHarness({
@@ -1344,8 +1399,13 @@ function createBranchStorageFixture({
     const src = readFileSync(new URL('./index.js', import.meta.url), 'utf8');
     const start = src.indexOf('async function readBranchStorageJson(');
     const end = src.indexOf('function getBranchLorebookController(', start);
+    const progress = readFileSync(new URL('./stmbProgress.js', import.meta.url), 'utf8');
+    const readJson = progress.slice(progress.indexOf('async function readJson('), progress.indexOf('async function persist('));
+    const readChat = progress.slice(progress.indexOf('async function readChat('), progress.indexOf('function changed('));
     const controller = runInNewContext(
-        src.slice(start, end) + '\n({ loadStoredBranchChatMetadata, canSaveBranchBindings, reloadBranchSourceBook });',
+        readJson + readChat + '\nconst readStoredChat = readChat;\n'
+        + src.slice(start, end)
+        + '\n({ loadStoredBranchChatMetadata, canSaveBranchBindings, readBranchSourceBook });',
         {
             AbortController, clearTimeout, setTimeout, PROGRESS_TIMEOUT_MS: 15,
             fingerprintRegenerationValue, getGroupChatMetadata,
@@ -1353,12 +1413,12 @@ function createBranchStorageFixture({
             getContext: () => ({ groups: localGroups }),
             getRequestHeaders: () => ({}),
             worldInfoCache: new Map(cachedBook ? [['Own Book', cachedBook]] : []),
-            readStoredChat: async ref => {
-                calls.push(['/api/chats/group/get', ref.chatId]);
-                return [{ chat_metadata: chatHeader }];
-            },
             fetch: async (url, request) => {
                 calls.push([url, request.method]);
+                if (url === '/api/chats/group/get') {
+                    assert.deepEqual(JSON.parse(request.body), { id: 'Parent', with_metadata: true });
+                    return { ok: true, json: async () => [{ chat_metadata: chatHeader }] };
+                }
                 if (response) return response(request);
                 return { ok: true, json: async () => url === '/api/groups/all' ? groupsOnDisk : storedBook };
             },
@@ -1394,7 +1454,7 @@ test('missing legacy parent metadata fails closed while migrated groups read the
     assert.deepEqual(legacy.calls, [['/api/groups/all', 'POST']]);
     const migrated = createBranchStorageFixture({ groupsOnDisk: [{ id: '4', chat_id: 'Child' }], chatHeader });
     assert.deepEqual(await migrated.loadStoredBranchChatMetadata('Parent'), chatHeader);
-    assert.deepEqual(migrated.calls, [['/api/groups/all', 'POST'], ['/api/chats/group/get', 'Parent']]);
+    assert.deepEqual(migrated.calls, [['/api/groups/all', 'POST'], ['/api/chats/group/get', 'POST']]);
 });
 
 test('a group registry deadline also aborts an incomplete response body', async () => {
@@ -1410,15 +1470,86 @@ test('a group registry deadline also aborts an incomplete response body', async 
     assert.deepEqual(fixture.calls, [['/api/groups/all', 'POST']]);
 });
 
-test('reloads saved source content and defers when an in-tab edit differs from storage', async () => {
+test('distinguishes a saved edit after the first disk read from an initially divergent cache', async () => {
     const original = { entries: { 1: { content: 'Original' } } };
     const storedBook = { entries: { 1: { content: 'Saved' } } };
     const fixture = createBranchStorageFixture({ cachedBook: original, storedBook });
-    assert.deepEqual(await fixture.reloadBranchSourceBook('Own Book', original), storedBook);
-    assert.deepEqual(fixture.calls, [['/api/worldinfo/get', 'POST']]);
+    await assert.rejects(fixture.readBranchSourceBook('Own Book'), { code: 'STMB_BRANCH_SOURCE_CONFLICT' });
+    assert.deepEqual(await fixture.readBranchSourceBook('Own Book', original), storedBook);
+    assert.deepEqual(fixture.calls, [['/api/worldinfo/get', 'POST'], ['/api/worldinfo/get', 'POST']]);
     const cachedBook = { entries: { 1: { content: 'Pending' } } };
     const pending = createBranchStorageFixture({ cachedBook, storedBook });
-    await assert.rejects(pending.reloadBranchSourceBook('Own Book', original), /local edit that differs from storage/);
+    await assert.rejects(pending.readBranchSourceBook('Own Book', original), { code: 'STMB_BRANCH_SOURCE_CONFLICT' });
+});
+
+test('preserves a source with a pre-existing unsaved edit until that edit is saved', async () => {
+    const storedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Saved' } } };
+    const cachedBook = { entries: { 1: { STMB_chatId: 'Parent', content: 'Pending' } } };
+    const fixture = createBranchStorageFixture({ cachedBook, storedBook });
+    const harness = createHarness({
+        parentMetadata: {}, worlds: { 'Own Book': storedBook },
+        loadWorldInfo: fixture.readBranchSourceBook,
+    });
+    const child = { main_chat: 'Parent', world_info: 'Own Book' };
+    harness.switchChat('Old Branch', child);
+
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(child, { main_chat: 'Parent', world_info: 'Own Book' });
+    assert.equal(harness.books.size, 1);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.childReadyCount, 0);
+
+    storedBook.entries[1].content = 'Pending';
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(child.world_info, 'Own Book Branch 1');
+    assert.equal(harness.books.get(child.world_info).entries[1].content, 'Pending');
+});
+
+test('the manual picker can leave the choice to the branch controller without saving', async () => {
+    const source = readFileSync(new URL('./utils.js', import.meta.url), 'utf8');
+    const start = source.indexOf('async function getEffectiveLorebookName(');
+    const end = source.indexOf('\n/**', start);
+    const metadata = {};
+    let saves = 0;
+    const getEffectiveLorebookName = runInNewContext(source.slice(start, end) + '\ngetEffectiveLorebookName;', {
+        extension_settings: { STMemoryBooks: { moduleSettings: { manualModeEnabled: true } } },
+        getSceneMarkers: () => metadata,
+        getCurrentManualLorebookResolution: () => ({ lorebookName: metadata.manualLorebook }),
+        world_names: ['Manual Book'],
+        POPUP_RESULT: { AFFIRMATIVE: 1 },
+        POPUP_TYPE: { TEXT: 1 },
+        Popup: class {
+            dlg = { querySelector: () => ({ value: 'Manual Book' }) };
+            async show() { return 1; }
+        },
+        saveMetadataForCurrentContext: () => saves++,
+        eventSource: { emit() {} },
+        MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
+        toastr: { success() {} },
+    });
+    assert.equal(await getEffectiveLorebookName({ deferSelection: true }), 'Manual Book');
+    assert.deepEqual(metadata, {});
+    assert.equal(saves, 0);
+    assert.equal(await getEffectiveLorebookName(), 'Manual Book');
+    assert.equal(metadata.manualLorebook, 'Manual Book');
+    assert.equal(saves, 1);
+});
+
+test('a branch picker selection is not applied after switching chats', async () => {
+    const original = { main_chat: 'Parent' };
+    const other = { STMemoryBooks: { manualLorebook: 'Other Book' } };
+    const harness = createHarness({
+        parentMetadata: {}, manualMode: true, worlds: { 'Manual Book': { entries: {} } },
+        getEffectiveLorebookName: async () => {
+            harness.switchChat('Unrelated Chat', other);
+            return 'Manual Book';
+        },
+    });
+    harness.switchChat('Old Branch', original);
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(original, { main_chat: 'Parent' });
+    assert.deepEqual(other, { STMemoryBooks: { manualLorebook: 'Other Book' } });
+    assert.equal(harness.metadataSaveCount, 0);
 });
 
 for (const selectedDuringRetry of [false, true]) {

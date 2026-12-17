@@ -377,9 +377,10 @@ export function getCurrentManualLorebookResolution(options = {}) {
  * If a manual lorebook already exists, it returns that lorebook without prompting.
  * For "change" operations that should always show a selection popup, use showLorebookSelectionPopup() instead.
  *
+ * @param {{deferSelection?: boolean}} [options] Let the caller apply and save the selection.
  * @returns {Promise<string|null>} The name of the effective lorebook, or null if none is available/selected.
  */
-export async function getEffectiveLorebookName() {
+export async function getEffectiveLorebookName({ deferSelection = false } = {}) {
     const settings = extension_settings.STMemoryBooks;
     
     // This helper keeps its legacy behavior on purpose. Passive read paths still
@@ -407,7 +408,7 @@ export async function getEffectiveLorebookName() {
             return null;
         } else {
             toastr.error(`The designated manual lorebook "${resolution.lorebookName}" no longer exists. Please select a new one.`);
-            delete stmbData.manualLorebook; // Clear the invalid entry
+            if (!deferSelection) delete stmbData.manualLorebook;
         }
     }
 
@@ -434,6 +435,7 @@ export async function getEffectiveLorebookName() {
 
     if (result === POPUP_RESULT.AFFIRMATIVE) {
         const selectedLorebook = popup.dlg.querySelector('#stmb-manual-lorebook-select').value;
+        if (deferSelection) return selectedLorebook;
         
         // Save the selection to the chat's metadata
         stmbData.manualLorebook = selectedLorebook;
