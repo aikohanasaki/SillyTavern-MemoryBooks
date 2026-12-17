@@ -801,6 +801,7 @@ async function readBranchSourceBook(name, previousStored = null) {
           : `Could not verify that the empty source Memory Book "${name}" exists in storage.`);
         error.code = exists === false ? "STMB_BRANCH_SOURCE_MISSING" : "STMB_BRANCH_SOURCE_UNCONFIRMED";
         error.bookName = name;
+        error.hasCachedBook = worldInfoCache.has(name);
         throw error;
       }
     } finally {
@@ -822,8 +823,8 @@ async function readBranchSourceBook(name, previousStored = null) {
   return stored;
 }
 
-function accessBranchRetryInTab(action, chatKey, selection, branchNumber) {
-  // Store only digests of the exact chat and selection in this page session.
+function accessBranchRetryInTab(action, chatKey, selection, { branchNumber, source } = {}) {
+  // This tab stores only digests of the chat and selections plus a provisional branch number.
   const digest = value => `${getStringHash(value)}.${getStringHash(value, 1)}`;
   try {
     const storage = globalThis.sessionStorage;
@@ -833,9 +834,9 @@ function accessBranchRetryInTab(action, chatKey, selection, branchNumber) {
       return false;
     }
     const expected = digest(selection);
-    const [saved, provisionalNumber] = (storage.getItem(key) || "").split(":");
+    const [saved, provisionalNumber, chosenBooks] = (storage.getItem(key) || "").split(":");
     if (action === "rememberCopy") {
-      storage.setItem(key, `${expected}:${branchNumber}`);
+      storage.setItem(key, `${expected}:${branchNumber}:${digest(source)}`);
       return true;
     }
     if (action === "remember") {
@@ -843,7 +844,7 @@ function accessBranchRetryInTab(action, chatKey, selection, branchNumber) {
       return true;
     }
     if (saved && saved !== expected) storage.removeItem(key);
-    if (action === "copy") return saved === expected ? Number(provisionalNumber) : null;
+    if (action === "copy") return saved === expected && chosenBooks === digest(source) ? Number(provisionalNumber) : null;
     return saved === expected;
   } catch {
     return false;

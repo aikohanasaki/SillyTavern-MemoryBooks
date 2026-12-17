@@ -862,7 +862,11 @@ export function createBranchLorebookController(dependencies) {
                     try {
                         return await deps.loadWorldInfo(name);
                     } catch (error) {
-                        if (error?.code === 'STMB_BRANCH_SOURCE_MISSING') return null;
+                        if (error?.code === 'STMB_BRANCH_SOURCE_MISSING') {
+                            if (!error.hasCachedBook) return null;
+                            // Creating this file would also replace a possible local draft.
+                            error.code = 'STMB_BRANCH_SOURCE_CONFLICT';
+                        }
                         throw error;
                     }
                 };
@@ -874,10 +878,13 @@ export function createBranchLorebookController(dependencies) {
                     }
                     return true;
                 };
+                // A deferred picker does not change chat metadata until its save.
+                // Include its actual choice when identifying a previous attempt.
+                const source = JSON.stringify(bindings);
                 const localPlan = pendingCopyPlans.get(chatKey);
-                const pendingNumber = localPlan?.selection === initialSelection
+                const pendingNumber = localPlan?.selection === initialSelection && localPlan.source === source
                     ? localPlan.branchNumber
-                    : deps.accessBranchRetryInTab?.('copy', chatKey, initialSelection);
+                    : deps.accessBranchRetryInTab?.('copy', chatKey, initialSelection, { source });
                 let prepared;
                 const occupied = deps.getWorldNames?.() || [];
                 const oldNames = [];
@@ -912,9 +919,9 @@ export function createBranchLorebookController(dependencies) {
                         if (index + 1 < prepared.copies.length && !stillSameSelection()) return;
                     }
                     const { branchNumber } = prepared.plan;
-                    pendingCopyPlans.set(chatKey, { selection: initialSelection, branchNumber });
+                    pendingCopyPlans.set(chatKey, { selection: initialSelection, branchNumber, source });
                     branchRetries.set(chatKey, [initialSelection]);
-                    deps.accessBranchRetryInTab?.('rememberCopy', chatKey, initialSelection, branchNumber);
+                    deps.accessBranchRetryInTab?.('rememberCopy', chatKey, initialSelection, { branchNumber, source });
                     if (!stillSameSelection()) return;
                     await deps.updateWorldInfoList?.();
                     if (!stillSameSelection()) return;
@@ -970,6 +977,7 @@ export function createBranchLorebookController(dependencies) {
                 // Only a confirmed missing manual primary merits opening the picker.
                 if (!missingPrimary && live.manualModeEnabled && !live.lockedLorebookName
                     && error?.code === 'STMB_BRANCH_SOURCE_MISSING' && error.bookName === bindings.primary) {
+                    deferred = true; // The picker continues this same attempt.
                     return error.bookName;
                 }
                 if (recheckingSource || [

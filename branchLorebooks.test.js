@@ -1829,6 +1829,23 @@ test('an occupied copy filename missing from the local list is never overwritten
     assert.equal(harness.metadataSaveCount, 0);
 });
 
+test('a proposed copy cannot replace a draft still in the tab after deletion from storage', async () => {
+    const source = { entries: { 1: { STMB_chatId: 'Parent' } } };
+    const fixture = createBranchStorageFixture({
+        cachedBook: { entries: { 1: { content: 'Local draft' } } },
+        cachedName: 'Own Book Branch 1', storedBook: { entries: {} }, bookListing: ['Own Book'],
+    });
+    const harness = createHarness({
+        parentMetadata: { world_info: 'Own Book' }, worlds: { 'Own Book': source },
+        loadWorldInfo: name => name === 'Own Book' ? source : fixture.readBranchSourceBook(name),
+    });
+    harness.switchChat('Old Branch', { main_chat: 'Parent', world_info: 'Own Book' });
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(harness.worldSaves, []);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.state.metadata.world_info, 'Own Book');
+});
+
 test('a partial copy retry leaves a newly occupied filename alone', async () => {
     const source = { entries: { 1: { STMB_chatId: 'Parent' } } };
     const edited = { entries: { 1: { content: 'Other book' } } };
@@ -1966,6 +1983,7 @@ test('a stored ownership marker alone cannot confirm an owned skip with the wron
 
 function createBranchStorageFixture({
     localGroups = [], groupsOnDisk = localGroups, chatHeader = null, cachedBook, storedBook, response,
+    cachedName = 'Own Book',
     chatRef = { type: 'group', groupId: '4', chatId: 'Child' },
     getSessionStorage = () => undefined,
     listStatus = 200, bookListing = ['Own Book'], settingsListing = bookListing,
@@ -1990,7 +2008,7 @@ function createBranchStorageFixture({
             getCurrentStmbChatRef: () => chatRef,
             getContext: () => ({ groups: localGroups }),
             getRequestHeaders: () => ({}),
-            worldInfoCache: new Map(cachedBook ? [['Own Book', cachedBook]] : []),
+            worldInfoCache: new Map(cachedBook ? [[cachedName, cachedBook]] : []),
             fetch: async (url, request) => {
                 calls.push([url, request.method]);
                 if (url === '/api/chats/group/get') {
@@ -2318,6 +2336,32 @@ function createRetryTab() {
     };
 }
 
+for (const choice of ['First', 'Different']) {
+    test(`a retry with the deferred picker choosing ${choice} reuses only a copy of that selection`, async () => {
+        const tab = createRetryTab();
+        const { accessBranchRetryInTab } = createBranchStorageFixture({ getSessionStorage: () => tab.storage });
+        const source = { entries: { 1: { STMB_chatId: 'Parent', content: 'Text' } } };
+        const open = (worlds, book, first) => createHarness({
+            parentMetadata: {}, worlds, manualMode: true, isGroup: true, initialize: first,
+            accessBranchRetryInTab, getEffectiveLorebookName: () => book, saveMetadata: () => !first,
+        });
+        const first = open({ First: source, Different: source }, 'First', true);
+        const child = { main_chat: 'Parent', STMemoryBooks: {} };
+        first.switchChat('Old Branch', structuredClone(child), true);
+        await first.controller.handleChatChanged('Old Branch');
+        assert.deepEqual(first.worldSaves, ['First Branch 1']);
+        assert.equal(first.childReadyCount, 0);
+        // An unrelated copy with identical text is not part of this attempt.
+        first.books.set('Different Branch 1', structuredClone(first.books.get('First Branch 1')));
+        const reopened = open(Object.fromEntries(first.books), choice, false);
+        reopened.switchChat('Old Branch', child, true);
+        await reopened.controller.initialize();
+        assert.equal(child.STMemoryBooks.manualLorebook, choice === 'First' ? 'First Branch 1' : 'Different Branch 2');
+        assert.deepEqual(reopened.worldSaves, choice === 'First' ? [] : ['Different Branch 2']);
+        assert.equal(reopened.childReadyCount, 1);
+    });
+}
+
 for (const selectionChanged of [false, true]) {
     test(`a reload after the final group check defers ${selectionChanged ? 'drops a changed selection’s copy retry' : 'reuses the provisional copy'}`, async () => {
         const tab = createRetryTab();
@@ -2341,7 +2385,7 @@ for (const selectionChanged of [false, true]) {
         assert.equal(first.metadataSaveCount, 0);
         const [[retryKey, retryEvidence]] = tab.values;
         assert.match(retryKey, /^STMemoryBooks\.branchCopy\.retry\.v1\.\d+\.\d+$/);
-        assert.match(retryEvidence, /^\d+\.\d+:1$/);
+        assert.match(retryEvidence, /^\d+\.\d+:1:\d+\.\d+$/);
 
         stale = false;
         const refreshed = openPage(Object.fromEntries(first.books), false);
