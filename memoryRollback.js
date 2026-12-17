@@ -381,7 +381,7 @@ export function orderLinkedRollbackWrites(states, changedStates) {
         ordered.push(next);
         planned.add(next.name);
     }
-    return { ordered, issues: [] };
+    return { ordered, dependentsByBook, issues: [] };
 }
 
 export function collectConsolidationRollbackPlan(lorebookData, selectedMemoryUids) {
