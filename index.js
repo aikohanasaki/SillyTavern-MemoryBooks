@@ -710,7 +710,7 @@ function getCurrentBranchGroup(ref = getCurrentStmbChatRef()) {
     : null;
 }
 
-async function loadStoredBranchChatMetadata(chatId) {
+async function loadStoredBranchChatRecord(chatId) {
   const ref = getCurrentStmbChatRef();
   if (ref.type === "group") {
     // 1.14.0 keeps group chat metadata in the group file. Newer hosts
@@ -718,23 +718,46 @@ async function loadStoredBranchChatMetadata(chatId) {
     const groups = await readBranchStorageJson("/api/groups/all");
     const group = Array.isArray(groups) && groups.find(item => String(item?.id) === ref.groupId);
     if (!group) return null;
-    if (isLegacyBranchGroup(group)) return getGroupChatMetadata(groups, ref.groupId, chatId);
+    if (isLegacyBranchGroup(group)) {
+      return { metadata: getGroupChatMetadata(groups, ref.groupId, chatId), group };
+    }
   } else if (!ref.avatarUrl) {
     return null;
   }
   const records = await readStoredChat({ ...ref, fileName: chatId, chatId });
-  return Array.isArray(records) ? records[0]?.chat_metadata : null;
+  return { metadata: Array.isArray(records) ? records[0]?.chat_metadata : null };
 }
 
-function canSaveBranchBindings(parentChatId, parentMetadata) {
+function getOtherLegacyGroupData(group, childChatId) {
+  // The group listing computes its dates and chat size from file stats.
+  const {
+    id, chat_id: activeChatId, chats, chat_metadata: activeMetadata, past_metadata: pastMetadata,
+    disabled_members: disabledMembers, date_added, create_date, date_last_chat, chat_size, ...fields
+  } = group;
+  // A chat can be current in one tab and in past_metadata in another.
+  // The active field is authoritative, and a missing metadata record is empty.
+  const metadata = { ...pastMetadata, [String(activeChatId ?? id)]: activeMetadata ?? {} };
+  delete metadata[childChatId];
+  return {
+    fields,
+    chats: Array.isArray(chats) ? chats.map(String) : chats,
+    disabledMembers: disabledMembers ?? [],
+    metadata: Object.fromEntries(Object.entries(metadata).filter(([, value]) =>
+      value != null && (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 0))),
+  };
+}
+
+function canSaveBranchBindings(parent) {
   const ref = getCurrentStmbChatRef();
   if (ref.type !== "group") return true;
   const group = getCurrentBranchGroup(ref);
   if (!group) return false;
   if (!isLegacyBranchGroup(group)) return true;
-  const localParent = getGroupChatMetadata([group], ref.groupId, parentChatId);
-  return !!localParent && !!parentMetadata
-    && fingerprintRegenerationValue(localParent) === fingerprintRegenerationValue(parentMetadata);
+  const storedGroup = parent?.group;
+  return !!ref.chatId && String(group.chat_id) === ref.chatId
+    && !!storedGroup && String(storedGroup.id) === ref.groupId
+    && fingerprintRegenerationValue(getOtherLegacyGroupData(group, ref.chatId))
+      === fingerprintRegenerationValue(getOtherLegacyGroupData(storedGroup, ref.chatId));
 }
 
 async function readBranchSourceBook(name, previousStored = null) {
@@ -771,7 +794,7 @@ function getBranchLorebookController() {
     getMessageCount: () => chat?.length || 0,
     getActiveLorebookNames: () => getCurrentChatLorebookNames(initializeSettings()),
     getChatMetadata: () => chat_metadata,
-    loadChatMetadata: loadStoredBranchChatMetadata,
+    loadChatRecord: loadStoredBranchChatRecord,
     canSaveBranchBindings,
     requiresFreshParentForSave: () => isLegacyBranchGroup(getCurrentBranchGroup()),
     getSettings: initializeSettings,

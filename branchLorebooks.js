@@ -484,9 +484,12 @@ export function createBranchLorebookController(dependencies) {
     async function loadParentBindings(parentChatId) {
         if (!parentChatId) return null;
         try {
-            const parentMetadata = await deps.loadChatMetadata?.(parentChatId);
-            if (!parentMetadata || typeof parentMetadata !== 'object' || Array.isArray(parentMetadata)) return null;
-            return { metadata: parentMetadata, books: getBoundLorebookNames(parentMetadata) };
+            const record = await deps.loadChatRecord?.(parentChatId);
+            if (!record) return null;
+            const { metadata } = record;
+            const books = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+                ? getBoundLorebookNames(metadata) : null;
+            return { ...record, books };
         } catch (error) {
             deps.logger?.warn?.('STMemoryBooks: Could not check the parent chat’s Memory Book bindings:', error);
             return null;
@@ -494,7 +497,7 @@ export function createBranchLorebookController(dependencies) {
     }
 
     function areBooksSeparateFromParent(parent, sourceNames) {
-        return !!parent && sourceNames.every(name => !parent.books.has(normalizeName(name)));
+        return !!parent?.books && sourceNames.every(name => !parent.books.has(normalizeName(name)));
     }
 
     function warnUnconfirmedBranchSave(error) {
@@ -519,7 +522,7 @@ export function createBranchLorebookController(dependencies) {
         try {
             await deps.saveMetadata?.();
             if (!stillSameSelection()) return;
-            const stored = await deps.loadChatMetadata?.(current.chatId);
+            const stored = (await deps.loadChatRecord?.(current.chatId))?.metadata;
             if (!stillSameSelection()) return;
             confirmed = !!stored && getOwnedSkipSignature(stored) === expected;
             if (!confirmed) throw new Error('The branch bindings and ownership marker were not confirmed in storage.');
@@ -629,15 +632,15 @@ export function createBranchLorebookController(dependencies) {
                 warnUnconfirmedBranchSave(error);
             };
             let parent = null;
-            const parentMatchesLocalGroup = () => {
-                if (deps.canSaveBranchBindings?.(checkedParentChatId, parent?.metadata) !== false) return true;
-                deferBranch(new Error('The stored group parent metadata could not be matched to this tab.'));
+            const groupMatchesStorage = () => {
+                if (deps.canSaveBranchBindings?.(parent) !== false) return true;
+                deferBranch(new Error('The stored group record could not be matched to this tab.'));
                 return false;
             };
-            const verifyParentForSave = async () => {
+            const verifyGroupForSave = async () => {
                 // The legacy host saves the whole group record even for a failed or unbound branch.
                 if (deps.requiresFreshParentForSave?.()) parent = await loadParentBindings(checkedParentChatId);
-                return stillSameSelection() && parentMatchesLocalGroup();
+                return stillSameSelection() && groupMatchesStorage();
             };
             const bindings = selectedBindings
                 || resolveActiveLorebookBindings(live, resolvedPrimary)
@@ -645,7 +648,7 @@ export function createBranchLorebookController(dependencies) {
                     ? cloneValue(current.branchMarker.retryBindings || null)
                     : null);
             if (!bindings) {
-                if (!await verifyParentForSave()) return;
+                if (!await verifyGroupForSave()) return;
                 setMarker(metadata, {
                     status: 'skipped',
                     parentChatId,
@@ -697,9 +700,8 @@ export function createBranchLorebookController(dependencies) {
                 if (reusingSkip || entriesSupportOwnership() || deps.requiresFreshParentForSave?.()) {
                     parent = await loadParentBindings(checkedParentChatId);
                     if (!stillSameSelection()) return;
-                    // A temporary parent-read failure leaves an already bound book in place.
-                    if (reusingSkip && !parent) return;
-                    if (!parentMatchesLocalGroup()) return;
+                    const parentUnavailableForSkip = reusingSkip && !parent?.books;
+                    if (!parentUnavailableForSkip && !groupMatchesStorage()) return;
                     // The source books may have changed while the parent was read.
                     recheckingSource = true;
                     for (const name of bindings.sourceNames) {
@@ -707,11 +709,14 @@ export function createBranchLorebookController(dependencies) {
                         if (!stillSameSelection()) return;
                         sourceDataByName.set(name, data);
                     }
+                    // Keep an existing skip through an unavailable parent only
+                    // if the refreshed books still support child ownership.
+                    if (parentUnavailableForSkip && (entriesSupportOwnership() || !groupMatchesStorage())) return;
                 }
                 recheckingSource = false;
                 if (areBooksSeparateFromParent(parent, bindings.sourceNames) && entriesSupportOwnership()) {
                     if (reusingSkip) return;
-                    if (!await verifyParentForSave()) return;
+                    if (!await verifyGroupForSave()) return;
                     if (areBooksSeparateFromParent(parent, bindings.sourceNames)) {
                         await saveOwnedSkip(metadata, current, {
                             status: 'skipped',
@@ -758,7 +763,7 @@ export function createBranchLorebookController(dependencies) {
                     ));
                 }
 
-                if (!await verifyParentForSave()) return;
+                if (!await verifyGroupForSave()) return;
                 const chatMetadata = deps.getChatMetadata?.() || {};
                 applyBranchLorebookBindings(chatMetadata, bindings, copyNameBySource);
                 setMarker(chatMetadata, {
@@ -804,7 +809,7 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 deps.logger?.error?.('STMemoryBooks: Failed to copy branch Memory Books:', error);
-                const persistFailure = await verifyParentForSave();
+                const persistFailure = await verifyGroupForSave();
                 if (!stillSameSelection()) return;
                 const failureSaved = await saveFailureState(previous, current, bindings, error, mappings, persistFailure);
                 if (!persistFailure && isActiveChat(current) && deps.getChatMetadata?.() === metadata) {
