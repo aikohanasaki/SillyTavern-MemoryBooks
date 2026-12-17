@@ -595,7 +595,7 @@ export function createBranchLorebookController(dependencies) {
         return deps.accessBranchRetryInTab?.('match', chatKey, selection) || !!matchesLocal;
     }
 
-    async function processBranch(previous, current, selectedBindings = null) {
+    async function processBranch(previous, current, { selectedBindings = null, missingPrimary = null } = {}) {
         const metadata = deps.getChatMetadata?.();
         if (!metadata || processingBranches.has(metadata)) return;
         const chatKey = deps.getChatKey?.() || current.chatId;
@@ -626,11 +626,15 @@ export function createBranchLorebookController(dependencies) {
             // selection path. Recapture afterward because manual selection may update
             // the child chat's metadata before returning.
             const resolvedPrimary = !selectedBindings && typeof deps.getEffectiveLorebookName === 'function'
-                ? await deps.getEffectiveLorebookName()
+                ? await deps.getEffectiveLorebookName(missingPrimary
+                    ? { deferSelection: true, missingLorebook: missingPrimary } : undefined)
                 : undefined;
             assertActiveChat(current);
             if (deps.getChatMetadata?.() !== metadata) return;
             const live = captureBranchSelection(current.chatId);
+            // A replacement stays provisional until the normal checks and save succeed.
+            if (missingPrimary && (!resolvedPrimary || resolvedPrimary === missingPrimary
+                || getBranchSelectionSignature(live) !== getBranchSelectionSignature(current))) return;
             const livePrimary = getSelectedPrimary(live);
             if (live.mainChat !== current.mainChat || live.copyEnabled !== current.copyEnabled
                 || live.autoRollbackEnabled !== current.autoRollbackEnabled
@@ -850,6 +854,11 @@ export function createBranchLorebookController(dependencies) {
                     return;
                 }
                 if (!stillSameSelection()) return;
+                // Only a confirmed missing manual primary merits opening the picker.
+                if (selectedBindings && live.manualModeEnabled && !live.lockedLorebookName
+                    && error?.code === 'STMB_BRANCH_SOURCE_MISSING' && error.bookName === bindings.primary) {
+                    return error.bookName;
+                }
                 if (recheckingSource || [
                     'STMB_BRANCH_SOURCE_CONFLICT', 'STMB_BRANCH_SOURCE_UNCONFIRMED', 'STMB_BRANCH_SOURCE_MISSING',
                 ].includes(error?.code)) {
@@ -934,8 +943,12 @@ export function createBranchLorebookController(dependencies) {
                 return false;
             }
             if (autoRollbackChild && checkedOwnership) {
-                const bindings = resolveActiveLorebookBindings(current);
-                if (bindings) await processBranch(previous || current, current, bindings);
+                const selectedBindings = resolveActiveLorebookBindings(current);
+                const missingPrimary = selectedBindings && await processBranch(previous || current, current, { selectedBindings });
+                if (missingPrimary && isActiveChat(current) && deps.getChatMetadata?.() === metadata
+                    && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current)) {
+                    await processBranch(previous || current, current, { missingPrimary });
+                }
             } else if (autoRollbackChild && !alreadyCopied && !alreadySkipped) {
                 await processBranch(previous || current, current);
             } else if (!alreadySkipped && (retryBranch || shouldCopyForChatChange(previous, current))) {

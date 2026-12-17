@@ -871,11 +871,11 @@ function getBranchLorebookController() {
     saveWorldInfo,
     updateWorldInfoList,
     saveMetadata,
-    getEffectiveLorebookName: () => {
+    getEffectiveLorebookName: ({ deferSelection = false, missingLorebook } = {}) => {
       const ref = getCurrentStmbChatRef();
       const group = getCurrentBranchGroup(ref);
-      const deferSelection = ref.type === "group" && (!group || isLegacyBranchGroup(group));
-      return getEffectiveLorebookName({ deferSelection });
+      const legacyGroup = ref.type === "group" && (!group || isLegacyBranchGroup(group));
+      return getEffectiveLorebookName({ deferSelection: deferSelection || legacyGroup, missingLorebook });
     },
     getLockedLorebookName: () => {
       const resolution = getCurrentManualLorebookResolution({ settings: initializeSettings() });

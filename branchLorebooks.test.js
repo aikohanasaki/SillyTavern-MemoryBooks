@@ -312,7 +312,7 @@ function createHarness({
             ? () => updateWorldInfoList(state, books)
             : async () => {},
         getEffectiveLorebookName: typeof getEffectiveLorebookName === 'function'
-            ? () => getEffectiveLorebookName(state)
+            ? options => getEffectiveLorebookName(state, options)
             : undefined,
         getLockedLorebookName: () => lockedLorebookName,
         getLockedCharacterBindingKeys: () => lockedCharacterBindingKeys,
@@ -756,6 +756,59 @@ test('rechecks a previously owned book after its parent wrote there and then swi
     assert.equal(harness.books.get(name).entries[2].STMB_chatId, 'Parent');
     assert.equal(harness.books.get(child.world_info).entries[2].content, 'Parent wrote here');
     assert.equal(harness.childReadyCount, 1);
+});
+
+test('a deleted checked manual book offers a replacement without saving a cancelled or stale choice', async () => {
+    const owned = { entries: { 1: { STMB_chatId: 'Old Branch' } } };
+    const missing = createBranchStorageFixture({ cachedBook: owned, storedBook: { entries: {} }, bookListing: ['New Book'] });
+    const offline = createBranchStorageFixture({ response: () => ({ ok: false, status: 503 }) });
+    let failure = null;
+    let choice = null;
+    let prompts = 0;
+    const child = { main_chat: 'Parent', STMemoryBooks: { manualLorebook: 'Own Book' } };
+    const harness = createHarness({
+        manualMode: true, isGroup: true, parentMetadata: {},
+        worlds: { 'Own Book': owned, 'New Book': owned },
+        loadWorldInfo: (name, _state, books) =>
+            failure && name === 'Own Book' ? failure.readBranchSourceBook(name) : books.get(name),
+        getEffectiveLorebookName: (state, options) => {
+            if (!options?.missingLorebook) return state.metadata.STMemoryBooks.manualLorebook;
+            assert.deepEqual(options, { deferSelection: true, missingLorebook: 'Own Book' });
+            prompts++;
+            if (choice === 'stale') state.metadata.STMemoryBooks.manualLorebook = 'Later Selection';
+            return choice ? 'New Book' : null;
+        },
+    });
+    harness.switchChat('Old Branch', child, true);
+    const reopen = () => harness.controller.handleChatChanged('Old Branch');
+    await reopen();
+    assert.equal(child.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].reason, 'already-owned');
+    const saved = structuredClone(child);
+    await reopen();
+    failure = offline;
+    await reopen();
+    assert.equal(prompts, 0);
+    assert.deepEqual(child, saved);
+
+    failure = missing;
+    await reopen();
+    assert.equal(prompts, 1);
+    assert.deepEqual(child, saved);
+    choice = 'stale';
+    await reopen();
+    assert.equal(child.STMemoryBooks.manualLorebook, 'Later Selection');
+    assert.equal(harness.metadataSaveCount, 1);
+
+    child.STMemoryBooks.manualLorebook = 'Own Book';
+    choice = 'accept';
+    await reopen();
+    assert.equal(child.STMemoryBooks.manualLorebook, 'New Book');
+    assert.deepEqual(harness.storedChildren.get('Old Branch'), child);
+    await reopen();
+    assert.equal(prompts, 3);
+    assert.equal(harness.metadataSaveCount, 2);
+    assert.equal(harness.books.size, 2);
+    assert.equal(harness.childReadyCount, 0);
 });
 
 test('leaves the unchanged manual book bound after a temporary parent read failure', async () => {
@@ -2125,23 +2178,30 @@ test('the manual picker can leave the choice to the branch controller without sa
         extension_settings: { STMemoryBooks: { moduleSettings: { manualModeEnabled: true } } },
         getSceneMarkers: () => metadata,
         getCurrentManualLorebookResolution: () => ({ lorebookName: metadata.manualLorebook }),
-        world_names: ['Manual Book'],
+        world_names: ['Manual Book', 'Deleted Book'],
         POPUP_RESULT: { AFFIRMATIVE: 1 },
         POPUP_TYPE: { TEXT: 1 },
         Popup: class {
+            constructor(content) {
+                if (metadata.manualLorebook === 'Deleted Book') assert.doesNotMatch(content, /Deleted Book/);
+            }
             dlg = { querySelector: () => ({ value: 'Manual Book' }) };
             async show() { return 1; }
         },
         saveMetadataForCurrentContext: () => saves++,
         eventSource: { emit() {} },
         MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
-        toastr: { success() {} },
+        toastr: { success() {}, error() {} },
     });
     assert.equal(await getEffectiveLorebookName({ deferSelection: true }), 'Manual Book');
     assert.deepEqual(metadata, {});
     assert.equal(saves, 0);
     assert.equal(await getEffectiveLorebookName(), 'Manual Book');
     assert.equal(metadata.manualLorebook, 'Manual Book');
+    assert.equal(saves, 1);
+    metadata.manualLorebook = 'Deleted Book';
+    assert.equal(await getEffectiveLorebookName({ deferSelection: true, missingLorebook: 'Deleted Book' }), 'Manual Book');
+    assert.equal(metadata.manualLorebook, 'Deleted Book');
     assert.equal(saves, 1);
 });
 
