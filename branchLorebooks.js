@@ -165,7 +165,7 @@ function getLineageRoot(sourceName, marker) {
     return String(match?.rootName || sourceName).trim();
 }
 
-export function planBranchLorebookCopies(sourceNames, marker, existingNames) {
+export function planBranchLorebookCopies(sourceNames, marker, existingNames, firstBranchNumber = 1) {
     const sources = Array.from(new Set((sourceNames || []).map(name => String(name || '').trim()).filter(Boolean)));
     if (sources.length === 0) return { branchNumber: null, mappings: [] };
 
@@ -175,7 +175,7 @@ export function planBranchLorebookCopies(sourceNames, marker, existingNames) {
     }
 
     const occupied = new Set((existingNames || []).map(normalizeName));
-    for (let branchNumber = 1; branchNumber <= 999999; branchNumber++) {
+    for (let branchNumber = firstBranchNumber; branchNumber <= 999999; branchNumber++) {
         const mappings = roots.map(({ sourceName, rootName }) => ({
             sourceName,
             rootName,
@@ -357,7 +357,7 @@ export function clearActiveBranchLorebookBindings(chatMetadata, bindings) {
     }
 }
 
-function getOwnedSkipSignature(metadata) {
+function getSavedBranchBindingSignature(metadata) {
     const stmbData = getStmbMetadata(metadata);
     const narratorMembers = stmbData?.narratorMode?.members;
     return fingerprintRegenerationValue({
@@ -374,7 +374,9 @@ export function createBranchLorebookController(dependencies) {
     const deps = dependencies || {};
     let previousSnapshot = null;
     const processingBranches = new WeakSet();
+    const unconfirmedCopyMarkers = new WeakSet();
     const branchRetries = new Map();
+    const pendingCopyPlans = new Map();
     const warnedRollbackRefusals = new Map();
 
     function translate(fallback, key) {
@@ -524,14 +526,14 @@ export function createBranchLorebookController(dependencies) {
         setMarker(metadata, marker);
         const tentativeMarker = stmbData[BRANCH_LOREBOOK_METADATA_KEY];
         expectUpdatedSelection();
-        const expected = getOwnedSkipSignature(metadata);
+        const expected = getSavedBranchBindingSignature(metadata);
         let confirmed = false;
         try {
             await deps.saveMetadata?.();
             if (!stillSameSelection()) return;
             const stored = (await deps.loadChatRecord?.(current.chatId))?.metadata;
             if (!stillSameSelection()) return;
-            confirmed = !!stored && getOwnedSkipSignature(stored) === expected;
+            confirmed = !!stored && getSavedBranchBindingSignature(stored) === expected;
             if (!confirmed) throw new Error('The branch bindings and ownership marker were not confirmed in storage.');
         } catch (error) {
             if (error?.code === 'STMB_BRANCH_CHAT_CHANGED') throw error;
@@ -545,6 +547,59 @@ export function createBranchLorebookController(dependencies) {
             }
         }
         if (confirmed) deps.logger?.info?.('STMemoryBooks: Branch already owns its Memory Books; nothing copied:', bindings.sourceNames);
+    }
+
+    async function saveCopyBindings(metadata, current, marker, bindings, copyNameBySource, selection) {
+        const { stillSameSelection, expectUpdatedSelection, deferBranch } = selection;
+        const stmbData = getStmbMetadata(metadata, { create: true });
+        const priorMarker = stmbData[BRANCH_LOREBOOK_METADATA_KEY];
+        const fields = [
+            [metadata, 'world_info'], [stmbData, 'manualLorebook'], [stmbData, 'manualCharacterLorebooks'],
+            ...(Array.isArray(stmbData.narratorMode?.members)
+                ? stmbData.narratorMode.members.filter(member => member && typeof member === 'object')
+                    .map(member => [member, 'lorebookName'])
+                : []),
+        ].map(([object, key]) => [object, key, Object.hasOwn(object, key), object[key]]);
+        applyBranchLorebookBindings(metadata, bindings, copyNameBySource);
+        setMarker(metadata, marker);
+        const stagedMarker = stmbData[BRANCH_LOREBOOK_METADATA_KEY];
+        unconfirmedCopyMarkers.add(stagedMarker);
+        expectUpdatedSelection();
+        const expected = getSavedBranchBindingSignature(metadata);
+        let confirmed = false;
+        let error;
+        try {
+            try {
+                await deps.saveMetadata?.();
+            } catch (saveError) {
+                error = saveError;
+            }
+            if (!stillSameSelection()) return false;
+            const stored = (await deps.loadChatRecord?.(current.chatId))?.metadata;
+            if (!stillSameSelection()) return false;
+            confirmed = !!stored && getSavedBranchBindingSignature(stored) === expected;
+            return confirmed;
+        } catch (readError) {
+            if (readError?.code === 'STMB_BRANCH_CHAT_CHANGED') throw readError;
+            error = readError;
+            return false;
+        } finally {
+            if (confirmed) {
+                unconfirmedCopyMarkers.delete(stagedMarker);
+            } else if (stmbData[BRANCH_LOREBOOK_METADATA_KEY] === stagedMarker) {
+                const unchanged = isActiveChat(current) && stillSameSelection();
+                if (priorMarker === undefined) delete stmbData[BRANCH_LOREBOOK_METADATA_KEY];
+                else stmbData[BRANCH_LOREBOOK_METADATA_KEY] = priorMarker;
+                if (unchanged) {
+                    for (const [object, key, wasPresent, value] of fields) {
+                        if (wasPresent) object[key] = value;
+                        else delete object[key];
+                    }
+                    expectUpdatedSelection();
+                    deferBranch(error || new Error('The copied branch bindings were not confirmed in storage.'));
+                }
+            }
+        }
     }
 
     function hasCheckedOwnership(current) {
@@ -585,6 +640,7 @@ export function createBranchLorebookController(dependencies) {
             ))
         )) {
             branchRetries.delete(chatKey);
+            pendingCopyPlans.delete(chatKey);
             deps.accessBranchRetryInTab?.('forget', chatKey);
             return false;
         }
@@ -592,6 +648,7 @@ export function createBranchLorebookController(dependencies) {
         const local = branchRetries.get(chatKey);
         const matchesLocal = local?.includes(selection);
         if (local && !matchesLocal) branchRetries.delete(chatKey);
+        if (pendingCopyPlans.get(chatKey)?.selection !== selection) pendingCopyPlans.delete(chatKey);
         return deps.accessBranchRetryInTab?.('match', chatKey, selection) || !!matchesLocal;
     }
 
@@ -744,6 +801,18 @@ export function createBranchLorebookController(dependencies) {
                         return isLorebookOwnedByChat(data, current.chatId, checkedParentChatId)
                             && !hasPendingChildUnhide(data, current.chatId, recoveryBoundary);
                     });
+                const refreshSources = async () => {
+                    recheckingSource = true;
+                    for (const name of bindings.sourceNames) {
+                        const data = await deps.loadWorldInfo(name, sourceDataByName.get(name));
+                        if (!stillSameSelection()) return false;
+                        if (!data) throw new Error(`Could not recheck Memory Book "${name}".`);
+                        if (refuseCopyWithPendingRollback(data)) return false;
+                        sourceDataByName.set(name, data);
+                    }
+                    recheckingSource = false;
+                    return true;
+                };
                 // A stale legacy group cannot save a new binding. Check it
                 // before creating copies so each retry does not leave another.
                 if (reusingSkip || entriesSupportOwnership() || deps.requiresFreshParentForSave?.()) {
@@ -752,13 +821,7 @@ export function createBranchLorebookController(dependencies) {
                     const parentUnavailableForSkip = reusingSkip && !parent?.books;
                     if (!parentUnavailableForSkip && !groupMatchesStorage()) return;
                     // The source books may have changed while the parent was read.
-                    recheckingSource = true;
-                    for (const name of bindings.sourceNames) {
-                        const data = await deps.loadWorldInfo(name, sourceDataByName.get(name));
-                        if (!stillSameSelection()) return;
-                        if (refuseCopyWithPendingRollback(data)) return;
-                        sourceDataByName.set(name, data);
-                    }
+                    if (!await refreshSources()) return;
                     // Keep an existing skip through an unavailable parent only
                     // if the refreshed books still support child ownership.
                     if (parentUnavailableForSkip && (entriesSupportOwnership() || !groupMatchesStorage())) return;
@@ -767,7 +830,8 @@ export function createBranchLorebookController(dependencies) {
                 if (areBooksSeparateFromParent(parent, bindings.sourceNames) && entriesSupportOwnership()) {
                     if (reusingSkip) return;
                     if (!await verifyGroupForSave()) return;
-                    if (areBooksSeparateFromParent(parent, bindings.sourceNames)) {
+                    if (deps.requiresFreshParentForSave?.() && (!await refreshSources() || !groupMatchesStorage())) return;
+                    if (areBooksSeparateFromParent(parent, bindings.sourceNames) && entriesSupportOwnership()) {
                         await saveOwnedSkip(metadata, current, {
                             status: 'skipped',
                             reason: 'already-owned',
@@ -783,49 +847,98 @@ export function createBranchLorebookController(dependencies) {
                 }
 
                 if (reusingSkip) progressNotification = notifyCopying();
-                const plan = planBranchLorebookCopies(
-                    bindings.sourceNames,
-                    current.branchMarker,
-                    deps.getWorldNames?.() || [],
-                );
-                mappings = plan.mappings;
-                const copyNameBySource = new Map(mappings.map(item => [item.sourceName, item.copyName]));
-
-                for (const mapping of mappings) {
-                    const copy = cloneLorebookForBranch(sourceDataByName.get(mapping.sourceName), {
-                        parentChatId,
-                        branchChatId: current.chatId,
-                        copyNameBySource,
-                    });
-                    await deps.saveWorldInfo?.(mapping.copyName, copy, true);
+                const prepareCopies = plan => {
+                    const copyNameBySource = new Map(plan.mappings.map(item => [item.sourceName, item.copyName]));
+                    const copies = plan.mappings.map(mapping => [mapping.copyName, cloneLorebookForBranch(
+                        sourceDataByName.get(mapping.sourceName), {
+                            parentChatId,
+                            branchChatId: current.chatId,
+                            copyNameBySource,
+                        },
+                    )]);
+                    return { plan, copyNameBySource, copies };
+                };
+                const readStoredCopy = async name => {
+                    try {
+                        return await deps.loadWorldInfo(name);
+                    } catch (error) {
+                        if (error?.code === 'STMB_BRANCH_SOURCE_MISSING') return null;
+                        throw error;
+                    }
+                };
+                const copiesMatchStorage = async copies => {
+                    for (const [name, expected] of copies) {
+                        const stored = await readStoredCopy(name);
+                        if (!stillSameSelection()) return null;
+                        if (!stored || fingerprintRegenerationValue(stored) !== fingerprintRegenerationValue(expected)) return false;
+                    }
+                    return true;
+                };
+                const localPlan = pendingCopyPlans.get(chatKey);
+                const pendingNumber = localPlan?.selection === initialSelection
+                    ? localPlan.branchNumber
+                    : deps.accessBranchRetryInTab?.('copy', chatKey, initialSelection);
+                let prepared;
+                const occupied = deps.getWorldNames?.() || [];
+                const oldNames = [];
+                if (Number.isInteger(pendingNumber) && pendingNumber > 0 && pendingNumber <= 999999) {
+                    const candidate = prepareCopies(planBranchLorebookCopies(
+                        bindings.sourceNames, current.branchMarker, [], pendingNumber,
+                    ));
+                    recheckingSource = true;
+                    const matched = await copiesMatchStorage(candidate.copies);
+                    if (matched === null) return;
+                    recheckingSource = false;
+                    if (matched) prepared = candidate;
+                    else oldNames.push(...candidate.copies.map(([name]) => name));
+                }
+                if (!prepared) {
+                    prepared = prepareCopies(planBranchLorebookCopies(
+                        bindings.sourceNames, current.branchMarker, [...occupied, ...oldNames],
+                    ));
+                    mappings = prepared.plan.mappings;
+                    for (const [index, [name, copy]] of prepared.copies.entries()) {
+                        recheckingSource = true;
+                        const occupiedBook = await readStoredCopy(name);
+                        if (!stillSameSelection()) return;
+                        if (occupiedBook) {
+                            await deps.updateWorldInfoList?.();
+                            if (!stillSameSelection()) return;
+                            deferBranch(new Error(`A proposed branch Memory Book "${name}" already exists.`));
+                            return;
+                        }
+                        recheckingSource = false;
+                        await deps.saveWorldInfo?.(name, copy, true);
+                        if (index + 1 < prepared.copies.length && !stillSameSelection()) return;
+                    }
+                    const { branchNumber } = prepared.plan;
+                    pendingCopyPlans.set(chatKey, { selection: initialSelection, branchNumber });
+                    branchRetries.set(chatKey, [initialSelection]);
+                    deps.accessBranchRetryInTab?.('rememberCopy', chatKey, initialSelection, branchNumber);
+                    if (!stillSameSelection()) return;
+                    await deps.updateWorldInfoList?.();
                     if (!stillSameSelection()) return;
                 }
-
-                await deps.updateWorldInfoList?.();
-                if (!stillSameSelection()) return;
-                const refreshedNames = deps.getWorldNames?.() || [];
-                const refreshedSet = new Set(refreshedNames.map(normalizeName));
-                const missingCopies = mappings.filter(item => !refreshedSet.has(normalizeName(item.copyName)));
-                if (missingCopies.length > 0) {
-                    throw new Error(formatText(
-                        translate('Memory Book copy "{{name}}" was not created.', 'STMemoryBooks_BranchCopyCreateFailed'),
-                        { name: missingCopies[0].copyName },
-                    ));
-                }
-
+                const { plan, copyNameBySource, copies } = prepared;
+                mappings = plan.mappings;
                 if (!await verifyGroupForSave()) return;
-                const chatMetadata = deps.getChatMetadata?.() || {};
-                applyBranchLorebookBindings(chatMetadata, bindings, copyNameBySource);
-                setMarker(chatMetadata, {
+                recheckingSource = true;
+                const matched = await copiesMatchStorage(copies);
+                if (matched === null) return;
+                if (!matched) {
+                    deferBranch(new Error('The saved branch Memory Book copies could not be confirmed.'));
+                    return;
+                }
+                recheckingSource = false;
+                if (!groupMatchesStorage()) return;
+                if (!await saveCopyBindings(metadata, current, {
                     status: 'completed',
                     parentChatId,
                     branchChatId: current.chatId,
                     branchNumber: plan.branchNumber,
                     completedAt: new Date().toISOString(),
                     mappings: cloneValue(mappings),
-                });
-                expectUpdatedSelection();
-                await deps.saveMetadata?.();
+                }, bindings, copyNameBySource, { stillSameSelection, expectUpdatedSelection, deferBranch })) return;
                 if (!stillSameSelection()) return;
                 await deps.afterSuccess?.();
                 if (!stillSameSelection()) return;
@@ -882,6 +995,8 @@ export function createBranchLorebookController(dependencies) {
             throw error;
         } finally {
             if (!deferred && isActiveChat(current) && deps.getChatMetadata?.() === metadata) {
+                pendingCopyPlans.delete(chatKey);
+                branchRetries.delete(chatKey);
                 deps.accessBranchRetryInTab?.('forget', chatKey);
             }
             processingBranches.delete(metadata);
@@ -890,6 +1005,8 @@ export function createBranchLorebookController(dependencies) {
     }
 
     function getVerifiedCopyNames(current) {
+        const liveMarker = getStmbMetadata(deps.getChatMetadata?.())?.[BRANCH_LOREBOOK_METADATA_KEY];
+        if (unconfirmedCopyMarkers.has(liveMarker)) return null;
         const marker = current.branchMarker;
         if (marker?.status !== 'completed' || String(marker.branchChatId || '') !== current.chatId) return null;
         const bindings = resolveActiveLorebookBindings(current);

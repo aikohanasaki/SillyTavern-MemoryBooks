@@ -822,7 +822,7 @@ async function readBranchSourceBook(name, previousStored = null) {
   return stored;
 }
 
-function accessBranchRetryInTab(action, chatKey, selection) {
+function accessBranchRetryInTab(action, chatKey, selection, branchNumber) {
   // Store only digests of the exact chat and selection in this page session.
   const digest = value => `${getStringHash(value)}.${getStringHash(value, 1)}`;
   try {
@@ -833,12 +833,17 @@ function accessBranchRetryInTab(action, chatKey, selection) {
       return false;
     }
     const expected = digest(selection);
-    if (action === "remember") {
-      storage.setItem(key, expected);
+    const [saved, provisionalNumber] = (storage.getItem(key) || "").split(":");
+    if (action === "rememberCopy") {
+      storage.setItem(key, `${expected}:${branchNumber}`);
       return true;
     }
-    const saved = storage.getItem(key);
+    if (action === "remember") {
+      if (saved !== expected) storage.setItem(key, expected);
+      return true;
+    }
     if (saved && saved !== expected) storage.removeItem(key);
+    if (action === "copy") return saved === expected ? Number(provisionalNumber) : null;
     return saved === expected;
   } catch {
     return false;
