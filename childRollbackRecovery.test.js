@@ -40,7 +40,7 @@ function harness({ renderError } = {}) {
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
         get markers() { return this.metadata.STMemoryBooks; },
         set markers(markers) { this.metadata.STMemoryBooks = markers; },
-        metadataSaves: [], progressInvalidations: 0,
+        metadataSaves: [], progressInvalidations: 0, uiRefreshes: [],
         disk: { entries: { 1: { uid: 1, start: 10, end: 12 }, 2: { uid: 2, start: 33, end: 44 } } },
     };
     const memoryRollbackChains = new Map();
@@ -173,7 +173,8 @@ function harness({ renderError } = {}) {
         eventSource: { emit: (...args) => state.events.push(args) },
         event_types: { WORLDINFO_UPDATED: 'worldinfo-updated' }, MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
         refreshMemoryTierMacroCache: () => state.memoryCountRefreshes.push(state.cache.has('book')),
-        refreshMemoryBoundaryUi: () => {}, refreshPopupContent: async () => {},
+        refreshMemoryBoundaryUi: () => state.uiRefreshes.push(['boundary', state.markers.highestMemoryProcessed]),
+        refreshPopupContent: async () => state.uiRefreshes.push(['popup', state.markers.highestMemoryProcessed]),
         toastr: { success: () => {}, warning: key => state.warnings.push(key), error: message => state.errors.push(message) },
         tr: renderError ?? ((key, _fallback, values) => values?.books || values?.details
             ? `${key}: ${values.books ?? values.details}`
@@ -1675,4 +1676,126 @@ test('the first completion saves checkpoint and marker together if the early che
     assert.equal(Object.hasOwn(state.metadataSaves.at(-1), 'highestMemoryProcessed'), false);
     assert.equal(state.metadataSaves.at(-1).autoRollbackForChild.retainedBoundary, 37);
     assert.deepEqual(state.writtenBooks, ['book', 'book']);
+});
+
+for (const phase of ['forward', 'cleanup']) {
+    test(`a retained message edited during the ${phase} parent lookup stops the book write`, async () => {
+        const state = harness();
+        const earlierWrites = phase === 'forward' ? 0 : 1;
+        let edited = false;
+        state.beforeParentCheck = () => {
+            if (edited || state.reads.length !== earlierWrites + 1 || state.writtenBooks.length !== earlierWrites) return;
+            state.messages[5].mes = 'in-lane edit';
+            edited = true;
+        };
+
+        await state.run();
+
+        assert.equal(edited, true);
+        assert.deepEqual(state.writtenBooks, phase === 'forward' ? [] : ['book']);
+        assert.equal(!!state.disk[receiptKey], phase === 'cleanup');
+        assert.equal(state.disk[completedKey], undefined);
+        assert.deepEqual(state.commands, phase === 'forward' ? [] : ['/unhide 10-12', '/unhide 33-36']);
+        assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+    });
+}
+
+async function openMixedChildCleanup() {
+    const state = harness();
+    state.useRealSelection = true;
+    state.groupBindings = { Alice: 'zother' };
+    state.verifiedNames = ['book', 'zother'];
+    state.disk = { entries: { 1: inheritedMemory(1, 33, 39) } };
+    state.extraBooks.zother = { entries: { 2: inheritedMemory(2, 39, 41) } };
+    state.updateCheckpoint = true;
+    let lostReads = 0;
+    state.beforeStoredRead = name => {
+        if (name === 'zother' && state.extraBooks.zother[completedKey] && lostReads < 2) {
+            lostReads++;
+            return { ok: false, status: 500 };
+        }
+    };
+    await state.run();
+    assert.equal(lostReads, 2);
+    assert.deepEqual(state.commands, ['/unhide 33-36']);
+    assert.match(state.errors.at(-1), /STMemoryBooks_AutoRollback_CompensationFailed/);
+    assert.ok(state.disk[receiptKey]);
+    assert.ok(state.extraBooks.zother[completedKey]);
+    assert.equal(state.extraBooks.zother[receiptKey], undefined);
+
+    const reopened = harness();
+    reopened.useRealSelection = true;
+    reopened.groupBindings = { ...state.groupBindings };
+    reopened.verifiedNames = [...state.verifiedNames];
+    reopened.disk = structuredClone(state.disk);
+    reopened.extraBooks.zother = structuredClone(state.extraBooks.zother);
+    return reopened;
+}
+
+for (const newerProgress of [false, true]) {
+    test(`a lost last cleanup read resumes matching receipts ${newerProgress ? 'and keeps newer progress' : 'without replaying unhide'}`, async () => {
+        const state = await openMixedChildCleanup();
+        if (newerProgress) state.markers = { highestMemoryProcessed: 60, progressRevision: 'newer' };
+
+        await state.run();
+
+        assert.deepEqual(state.errors, []);
+        assert.deepEqual(state.writtenBooks, ['book']);
+        assert.equal(state.disk[receiptKey], undefined);
+        assert.ok(state.extraBooks.zother[completedKey].planFingerprint);
+        assert.deepEqual(state.commands, []);
+        assert.equal(state.markers.highestMemoryProcessed, newerProgress ? 60 : undefined);
+        assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.retainedBoundary, 37);
+    });
+}
+
+for (const mismatch of ['different plan', 'legacy completion', 'changed pending book', 'before state', 'changed completed book']) {
+    test(`mixed child cleanup refuses ${mismatch} without touching receipts or progress`, async () => {
+        const state = await openMixedChildCleanup();
+        if (mismatch === 'different plan') state.disk[receiptKey].rollbackPlan.books[0].before = 'different';
+        if (mismatch === 'legacy completion') delete state.extraBooks.zother[completedKey].planFingerprint;
+        if (mismatch === 'changed pending book') state.disk.editorNote = 'keep';
+        if (mismatch === 'before state') state.disk.entries[1] = inheritedMemory(1, 33, 39);
+        if (mismatch === 'changed completed book') state.extraBooks.zother.editorNote = 'keep';
+        const before = structuredClone({ book: state.disk, completed: state.extraBooks.zother });
+
+        await state.run();
+
+        assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+        assert.deepEqual(state.writtenBooks, []);
+        assert.deepEqual(state.commands, []);
+        assert.deepEqual(state.metadataSaves, []);
+        assert.deepEqual({ book: state.disk, completed: state.extraBooks.zother }, before);
+    });
+}
+
+test('mixed child cleanup rechecks the retained messages before clearing pending receipts', async () => {
+    const state = await openMixedChildCleanup();
+    state.beforeParentCheck = () => {
+        if (state.reads.length === 1) state.messages[5].mes = 'edited during cleanup';
+    };
+
+    await state.run();
+
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
+    assert.deepEqual(state.writtenBooks, []);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.ok(state.disk[receiptKey]);
+    assert.ok(state.extraBooks.zother[completedKey]);
+});
+
+test('completion recovery refreshes the boundary and popup after clearing a lost checkpoint', async () => {
+    const state = childCheckpointFixture({ updateCheckpoint: true });
+    const original = structuredClone(state.markers);
+    await state.run();
+    delete state.disk[completedKey].planFingerprint;
+    const reopened = coldReopenChildCheckpoint(state, original, true);
+
+    await reopened.run();
+
+    assert.equal(reopened.markers.highestMemoryProcessed, undefined);
+    assert.deepEqual(reopened.uiRefreshes, [['boundary', undefined], ['popup', undefined]]);
+    assert.deepEqual(reopened.writtenBooks, []);
+    assert.deepEqual(reopened.commands, []);
 });
