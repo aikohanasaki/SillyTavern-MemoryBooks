@@ -1496,10 +1496,8 @@ test('blocks every branch write when a third legacy chat changed and the parent 
         chat_metadata: { world_info: 'Own Book' },
         past_metadata: { Parent: parent, Third: { world_info: 'Old Third Book' } },
     };
-    const stored = {
-        ...local, chat_id: 'Third', chat_metadata: { world_info: 'New Third Book' },
-        past_metadata: { Parent: parent, Child: local.chat_metadata, Third: local.past_metadata.Third },
-    };
+    const stored = structuredClone(local);
+    stored.past_metadata.Third.world_info = 'New Third Book';
     const fixture = createBranchStorageFixture({ localGroups: [local], groupsOnDisk: [stored] });
     const harness = createHarness({
         parentMetadata: {},
@@ -1517,32 +1515,45 @@ test('blocks every branch write when a third legacy chat changed and the parent 
     assert.equal(harness.childReadyCount, 0);
     assert.deepEqual(fixture.calls, [['/api/groups/all', 'POST']]);
 
-    local.past_metadata.Third = stored.chat_metadata;
+    local.past_metadata.Third = structuredClone(stored.past_metadata.Third);
     await harness.controller.handleChatChanged('Child');
     assert.equal(harness.metadataSaveCount, 1);
     assert.equal(child.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY].reason, 'already-owned');
-    assert.equal(stored.chat_metadata.world_info, 'New Third Book');
+    assert.equal(stored.past_metadata.Third.world_info, 'New Third Book');
 });
 
-test('compares legacy group records by chat ID and ignores only derived and target-chat differences', async () => {
+test('checks the active chat, its saved backup and all other legacy group fields separately', async () => {
     const parent = { world_info: 'Parent Book' };
     const third = { world_info: 'Third Book' };
     const chatRef = { type: 'group', groupId: '4', chatId: 'Child' };
     const local = {
         id: '4', name: 'Group', chat_id: 'Child', chats: ['10', 'Parent', 'Child', 'Third'],
         disabled_members: [], date_added: 2, create_date: 'tab', date_last_chat: 500, chat_size: 20,
-        chat_metadata: { world_info: 'Edited Child Book' },
+        chat_metadata: { world_info: 'Child Book', memo: 'Current note' },
         past_metadata: { Parent: parent, Third: third, Child: { world_info: 'Earlier Child Book' }, 10: {} },
     };
     const stored = {
-        id: 4, name: 'Group', chat_id: 'Third', chats: [10, 'Parent', 'Child', 'Third'],
+        id: 4, name: 'Group', chat_id: 'Child', chats: [10, 'Parent', 'Child', 'Third'],
         date_added: 1, create_date: 'saved', date_last_chat: 400, chat_size: 10,
-        chat_metadata: third,
-        past_metadata: { Parent: parent, Third: { world_info: 'Previously Active Third Book' }, Child: { world_info: 'Saved Child Book' } },
+        chat_metadata: structuredClone(local.chat_metadata),
+        past_metadata: structuredClone(local.past_metadata),
     };
     const fixture = createBranchStorageFixture({ localGroups: [local], groupsOnDisk: [stored], chatRef });
     const record = await fixture.loadStoredBranchChatRecord('Parent');
     assert.equal(fixture.canSaveBranchBindings(record), true);
+    stored.chat_metadata.memo = 'Note from another tab';
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+    stored.chat_metadata = structuredClone(local.chat_metadata);
+    stored.past_metadata.Child.world_info = 'Another backup';
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+    stored.past_metadata.Child = structuredClone(local.past_metadata.Child);
+    stored.chat_id = 'Third';
+    stored.chat_metadata = third;
+    stored.past_metadata.Child = structuredClone(local.chat_metadata);
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+    stored.chat_id = local.chat_id;
+    stored.chat_metadata = structuredClone(local.chat_metadata);
+    stored.past_metadata = structuredClone(local.past_metadata);
     stored.name = 'Renamed Group';
     assert.equal(fixture.canSaveBranchBindings(record), false);
     stored.name = local.name;
@@ -1551,6 +1562,30 @@ test('compares legacy group records by chat ID and ignores only derived and targ
     stored.chats = local.chats;
     assert.equal(fixture.canSaveBranchBindings(record), true);
     chatRef.chatId = 'Parent';
+    assert.equal(fixture.canSaveBranchBindings(record), false);
+});
+
+test('legacy group checks tolerate the default scene markers added by a shallow chat metadata read', async () => {
+    const stored = {
+        id: 4, chat_id: 10, chats: [10, 'Parent'], chat_metadata: { STMemoryBooks: {} },
+        past_metadata: { Parent: { world_info: 'Parent Book' } },
+    };
+    const local = { ...structuredClone(stored), id: '4', chat_id: '10', chats: ['10', 'Parent'], disabled_members: [] };
+    const chatMetadata = { ...local.chat_metadata };
+    const scene = readFileSync(new URL('./sceneManager.js', import.meta.url), 'utf8');
+    const start = scene.indexOf('function getSceneMarkers(');
+    const readMarkers = runInNewContext(scene.slice(start, scene.indexOf('\n}', start) + 2) + '\ngetSceneMarkers;', {
+        getContext: () => ({ chatMetadata }), currentSceneState: { start: null, end: null },
+    });
+    readMarkers();
+    const fixture = createBranchStorageFixture({
+        localGroups: [local], groupsOnDisk: [stored], chatRef: { type: 'group', groupId: '4', chatId: '10' },
+    });
+    const record = await fixture.loadStoredBranchChatRecord('Parent');
+    assert.deepEqual(local.chat_metadata.STMemoryBooks, { sceneStart: null, sceneEnd: null });
+    assert.equal(fixture.canSaveBranchBindings(record), true);
+    assert.deepEqual(stored.chat_metadata.STMemoryBooks, {});
+    stored.chat_metadata.STMemoryBooks.sceneStart = 0;
     assert.equal(fixture.canSaveBranchBindings(record), false);
 });
 

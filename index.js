@@ -730,23 +730,28 @@ async function loadStoredBranchChatRecord(chatId) {
   return { metadata: Array.isArray(records) ? records[0]?.chat_metadata : null };
 }
 
-function getOtherLegacyGroupData(group, childChatId) {
-  // The group listing computes its dates and chat size from file stats.
+function getComparableLegacyGroup(group) {
+  // SillyTavern 1.14 saves the whole group. Keep the active chat and its
+  // past_metadata entry separate, excluding only computed listing stats.
   const {
-    id, chat_id: activeChatId, chats, chat_metadata: activeMetadata, past_metadata: pastMetadata,
-    disabled_members: disabledMembers, date_added, create_date, date_last_chat, chat_size, ...fields
+    date_added, create_date, date_last_chat, chat_size, ...record
   } = group;
-  // A chat can be current in one tab and in past_metadata in another.
-  // The active field is authoritative, and a missing metadata record is empty.
-  const metadata = { ...pastMetadata, [String(activeChatId ?? id)]: activeMetadata ?? {} };
-  delete metadata[childChatId];
-  return {
-    fields,
-    chats: Array.isArray(chats) ? chats.map(String) : chats,
-    disabledMembers: disabledMembers ?? [],
-    metadata: Object.fromEntries(Object.entries(metadata).filter(([, value]) =>
-      value != null && (typeof value !== "object" || Array.isArray(value) || Object.keys(value).length > 0))),
-  };
+  // Mirror the host's normalization when loading a group.
+  if (typeof record.id === "number") record.id = String(record.id);
+  if (typeof record.chat_id === "number") record.chat_id = String(record.chat_id);
+  if (Array.isArray(record.chats)) record.chats = record.chats.map(String);
+  record.disabled_members ??= [];
+  record.past_metadata ??= {};
+  record.chat_metadata ??= {};
+  // getSceneMarkers fills in null defaults on a shared nested object.
+  const markers = record.chat_metadata.STMemoryBooks;
+  if (markers && typeof markers === "object" && !Array.isArray(markers)) {
+    record.chat_metadata = {
+      ...record.chat_metadata,
+      STMemoryBooks: { sceneStart: null, sceneEnd: null, ...markers },
+    };
+  }
+  return record;
 }
 
 function canSaveBranchBindings(parent) {
@@ -758,8 +763,8 @@ function canSaveBranchBindings(parent) {
   const storedGroup = parent?.group;
   return !!ref.chatId && String(group.chat_id) === ref.chatId
     && !!storedGroup && String(storedGroup.id) === ref.groupId
-    && fingerprintRegenerationValue(getOtherLegacyGroupData(group, ref.chatId))
-      === fingerprintRegenerationValue(getOtherLegacyGroupData(storedGroup, ref.chatId));
+    && fingerprintRegenerationValue(getComparableLegacyGroup(group))
+      === fingerprintRegenerationValue(getComparableLegacyGroup(storedGroup));
 }
 
 async function readBranchSourceBook(name, previousStored = null) {
