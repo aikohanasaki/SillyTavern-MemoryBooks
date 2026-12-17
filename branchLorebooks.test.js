@@ -1130,6 +1130,191 @@ test('a Narrator rollback plan preserves the original copies and bindings after 
     assert.deepEqual(Object.fromEntries(harness.books), worlds);
 });
 
+for (const change of ['removed', 'replaced']) {
+    test(`an omitted Narrator copy with a pending plan protects the bindings when a book is ${change}`, async () => {
+        const { canonical, cast, metadata, worlds } = narratorRollbackFixture();
+        metadata.world_info = cast;
+        if (change === 'removed') metadata.STMemoryBooks.narratorMode.members = [];
+        const reads = [];
+        const harness = createHarness({
+            narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+            loadWorldInfo: async (name, _state, books) => {
+                reads.push(name);
+                return books.get(name);
+            },
+        });
+        harness.switchChat('Old Branch', metadata);
+        harness.controller.initialize();
+        const selectionBefore = structuredClone(metadata);
+
+        await harness.controller.handleChatChanged('Old Branch');
+
+        assert.deepEqual(metadata, selectionBefore);
+        assert.deepEqual(Object.fromEntries(harness.books), worlds);
+        assert.equal(harness.metadataSaveCount, 0);
+        assert.equal(harness.childReadyCount, 0);
+        assert.deepEqual(reads, [canonical]);
+        assert.deepEqual(harness.notifications.filter(({ level }) => level === 'warning').map(({ message }) => message),
+            [restoreRollbackBindingsMessage]);
+
+        metadata.world_info = canonical;
+        metadata.STMemoryBooks.narratorMode.members = [{ id: 'alice', lorebookName: cast }];
+        await harness.controller.handleChatChanged('Old Branch');
+        assert.equal(harness.childReadyCount, 1);
+        assert.equal(harness.metadataSaveCount, 0);
+        assert.deepEqual(reads, [canonical]);
+        assert.deepEqual(Object.fromEntries(harness.books), worlds);
+    });
+}
+
+test('checks an omitted copy again if the binding changes while preparing a copy', async () => {
+    const { canonical, cast, metadata, worlds, receiptKey, receipt } = narratorRollbackFixture();
+    metadata.world_info = cast;
+    delete worlds[canonical][receiptKey];
+    const reads = [];
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+        loadWorldInfo: async (name, _state, books) => {
+            reads.push(name);
+            if (name === 'Replacement Book') {
+                books.get(canonical)[receiptKey] = receipt;
+                metadata.STMemoryBooks.narratorMode.members = [];
+            }
+            return books.get(name);
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    const marker = structuredClone(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY]);
+
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.deepEqual(reads, [canonical, cast, 'Replacement Book', canonical]);
+    assert.deepEqual(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY], marker);
+    assert.deepEqual(harness.books.get(canonical)[receiptKey], receipt);
+    assert.equal(harness.books.size, 3);
+    assert.equal(harness.childReadyCount, 0);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.notifications.at(-1).message, restoreRollbackBindingsMessage);
+});
+
+
+test('a mapped but unreadable inactive copy defers rollback without changing the selection', async () => {
+    const { canonical, cast, metadata, worlds } = narratorRollbackFixture();
+    metadata.world_info = cast;
+    metadata.STMemoryBooks.narratorMode.members = [];
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+        loadWorldInfo: async () => { throw new Error('Storage read failed'); },
+    });
+    harness.switchChat('Old Branch', metadata);
+    const selectionBefore = structuredClone(metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(metadata, selectionBefore);
+    assert.deepEqual(Object.fromEntries(harness.books), worlds);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.childReadyCount, 0);
+    assert.equal(harness.notifications.at(-1)?.level, 'warning');
+    assert.match(harness.notifications.at(-1)?.message, new RegExp(canonical));
+});
+
+test('an inactive copy with another child’s plan allows an otherwise verified subset to resume', async () => {
+    const { cast, metadata, worlds } = narratorRollbackFixture('Different Branch');
+    metadata.world_info = cast;
+    metadata.STMemoryBooks.narratorMode.members = [];
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+    });
+    harness.switchChat('Old Branch', metadata);
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.deepEqual(Object.fromEntries(harness.books), worlds);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.equal(harness.childReadyCount, 1);
+    assert.equal(harness.notifications.length, 0);
+});
+
+test('an omitted-copy lookup suppresses duplicate events and rejects a changed selection', async () => {
+    const { canonical, cast, metadata, worlds } = narratorRollbackFixture('Different Branch');
+    metadata.world_info = cast;
+    metadata.STMemoryBooks.narratorMode.members = [];
+    const blocker = Promise.withResolvers();
+    const reads = [];
+    const harness = createHarness({
+        narratorMode: true, parentMetadata: { world_info: 'Parent Book' }, worlds,
+        loadWorldInfo: async (name, _state, books) => {
+            reads.push(name);
+            await blocker.promise;
+            return books.get(name);
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+    const first = harness.controller.handleChatChanged('Old Branch');
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(reads, [canonical]);
+        assert.equal(await harness.controller.handleChatChanged('Old Branch'), false);
+        assert.deepEqual(reads, [canonical]);
+        metadata.world_info = canonical;
+        metadata.STMemoryBooks.narratorMode.members = [{ id: 'alice', lorebookName: cast }];
+    } finally {
+        blocker.resolve();
+        await first;
+    }
+    assert.equal(harness.childReadyCount, 0);
+    assert.equal(harness.metadataSaveCount, 0);
+    assert.deepEqual(Object.fromEntries(harness.books), worlds);
+    await harness.controller.handleChatChanged('Old Branch');
+    assert.equal(harness.childReadyCount, 1);
+});
+
+test('rechecks an owned branch while copying is enabled and automatic rollback is off', async () => {
+    const sourceBook = { entries: { 1: { STMB_chatId: 'Old Branch' } } };
+    const marker = {
+        version: BRANCH_LOREBOOK_METADATA_VERSION,
+        status: 'skipped',
+        reason: 'already-owned',
+        branchChatId: 'Old Branch',
+        parentChatId: 'Parent',
+        parentBindingChecked: true,
+        checkedBindingSignature: JSON.stringify(['Parent', ['Own Book']]),
+        mappings: [],
+    };
+    const metadata = {
+        main_chat: 'Parent',
+        world_info: 'Own Book',
+        STMemoryBooks: { [BRANCH_LOREBOOK_METADATA_KEY]: marker },
+    };
+    let parentBook = 'Parent Book';
+    let parentReads = 0;
+    const harness = createHarness({
+        autoRollback: false,
+        parentMetadata: { world_info: parentBook },
+        worlds: { 'Own Book': sourceBook },
+        loadChatMetadata: async () => {
+            parentReads++;
+            return { world_info: parentBook };
+        },
+    });
+    harness.switchChat('Old Branch', metadata);
+
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.equal(parentReads, 1);
+    assert.equal(metadata.world_info, 'Own Book');
+    assert.deepEqual(metadata.STMemoryBooks[BRANCH_LOREBOOK_METADATA_KEY], marker);
+    assert.equal(harness.metadataSaveCount, 0);
+
+    parentBook = 'Own Book';
+    await harness.controller.handleChatChanged('Old Branch');
+
+    assert.equal(parentReads, 2);
+    assert.equal(metadata.world_info, 'Own Book Branch 1');
+    assert.equal(harness.controller.hasVerifiedCopies('Old Branch'), true);
+    assert.deepEqual(harness.books.get('Own Book'), sourceBook);
+    assert.equal(harness.metadataSaveCount, 1);
+    assert.equal(harness.childReadyCount, 0);
+});
+
+
 test('a matching plan found in a refreshed source stops copying before either book changes', async () => {
     const { canonical, metadata, worlds, receiptKey, receipt } = narratorRollbackFixture();
     worlds[canonical] = { entries: { 1: { STMB_chatId: 'Old Branch' } } };

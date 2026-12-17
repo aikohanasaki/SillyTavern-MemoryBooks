@@ -898,6 +898,47 @@ export function createBranchLorebookController(dependencies) {
         return bindings.sourceNames;
     }
 
+    function getOmittedBranchCopyNames(current, metadata) {
+        const marker = current.branchMarker;
+        if (marker?.status !== 'completed' || String(marker.branchChatId || '') !== current.chatId
+            || !Array.isArray(marker.mappings) || hasCompletedChildRollback(metadata, current.chatId)) return [];
+        const activeNames = new Set(resolveActiveLorebookBindings(current)?.sourceNames || []);
+        return Array.from(new Set(marker.mappings.map(mapping => String(mapping?.copyName || ''))))
+            .filter(name => name && !activeNames.has(name));
+    }
+
+    function isSameBranchSelection(current, metadata) {
+        return isActiveChat(current) && deps.getChatMetadata?.() === metadata
+            && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current);
+    }
+
+    async function canContinueWithOmittedCopies(current, metadata, omittedCopies) {
+        for (const name of omittedCopies) {
+            let data;
+            try {
+                data = await deps.loadWorldInfo?.(name);
+            } catch {
+                data = null;
+            }
+            if (!isSameBranchSelection(current, metadata)) return false;
+            if (!data?.entries || typeof data.entries !== 'object' || Array.isArray(data.entries)) {
+                notify('warning', formatText(
+                    translate('Memory Book "{{name}}" could not be loaded.', 'STMemoryBooks_BranchCopyLoadFailed'),
+                    { name },
+                ));
+                return false;
+            }
+            if (hasPendingChildRollbackPlan(data, current.chatId)) {
+                notify('warning', translate(
+                    'This branch has an unfinished Memory Book rollback. Restore its original Memory Book bindings to resume recovery.',
+                    'STMemoryBooks_BranchCopyRestoreRollbackBindings',
+                ));
+                return false;
+            }
+        }
+        return true;
+    }
+
     const controller = {
         initialize() {
             previousSnapshot = capture();
@@ -944,6 +985,8 @@ export function createBranchLorebookController(dependencies) {
             const autoRollbackChild = isChildChatForAutoRollback(current);
             const alreadyCopied = !!getVerifiedCopyNames(current);
             const checkedOwnership = hasCheckedOwnership(current);
+            const recheckOwnership = current.copyEnabled && !!current.mainChat
+                && current.chatId !== current.mainChat && checkedOwnership;
             const retryBranch = canRetryBranch(current);
             const alreadySkipped = current.branchMarker?.status === 'skipped'
                 && String(current.branchMarker.branchChatId || '') === current.chatId
@@ -955,21 +998,49 @@ export function createBranchLorebookController(dependencies) {
                 ));
                 return false;
             }
+            const shouldCopy = !alreadySkipped && (retryBranch || shouldCopyForChatChange(previous, current));
+            const omittedCopies = autoRollbackChild || shouldCopy
+                ? getOmittedBranchCopyNames(current, metadata)
+                : [];
+            if (omittedCopies.length > 0) {
+                // Keep the guard until this event can make its copy or rollback decision.
+                processingBranches.add(metadata);
+                try {
+                    const canContinue = await canContinueWithOmittedCopies(current, metadata, omittedCopies);
+                    if (!canContinue || !isSameBranchSelection(current, metadata)) return false;
+                } finally {
+                    processingBranches.delete(metadata);
+                }
+            }
+
             let missingPrimary;
-            if (autoRollbackChild && checkedOwnership) {
+            if (recheckOwnership) {
                 const selectedBindings = resolveActiveLorebookBindings(current);
                 if (selectedBindings) missingPrimary = await processBranch(previous || current, current, { selectedBindings });
-            } else if (!alreadySkipped && ((autoRollbackChild && !alreadyCopied)
-                || retryBranch || shouldCopyForChatChange(previous, current))) {
+            } else if ((autoRollbackChild && !alreadyCopied && !alreadySkipped) || shouldCopy) {
                 missingPrimary = await processBranch(previous || current, current);
             }
-            if (missingPrimary && isActiveChat(current) && deps.getChatMetadata?.() === metadata
-                && getBranchSelectionSignature(captureBranchSelection()) === getBranchSelectionSignature(current)) {
+            if (missingPrimary && isSameBranchSelection(current, metadata)) {
                 await processBranch(previous || current, current, { missingPrimary });
             }
             const refreshed = capture();
-            if (autoRollbackChild && refreshed.chatId === current.chatId) {
+            if (autoRollbackChild && isChildChatForAutoRollback(refreshed) && refreshed.chatId === current.chatId) {
                 if (getVerifiedCopyNames(refreshed)) {
+                    const refreshedMetadata = deps.getChatMetadata?.();
+                    const refreshedOmittedCopies = isSameBranchSelection(current, metadata)
+                        ? []
+                        : getOmittedBranchCopyNames(refreshed, refreshedMetadata);
+                    if (refreshedOmittedCopies.length > 0) {
+                        processingBranches.add(refreshedMetadata);
+                        try {
+                            const canContinue = await canContinueWithOmittedCopies(
+                                refreshed, refreshedMetadata, refreshedOmittedCopies,
+                            );
+                            if (!canContinue || !isSameBranchSelection(refreshed, refreshedMetadata)) return false;
+                        } finally {
+                            processingBranches.delete(refreshedMetadata);
+                        }
+                    }
                     warnedRollbackRefusals.delete(deps.getChatKey?.() || refreshed.chatId);
                     await deps.afterChildReady?.({ chatId: current.chatId, boundary: deps.getMessageCount?.() ?? 0 });
                 } else if (hasCheckedOwnership(refreshed)) {
@@ -977,7 +1048,7 @@ export function createBranchLorebookController(dependencies) {
                 }
             }
             previousSnapshot = capture();
-            return autoRollbackChild || retryBranch || shouldCopyForChatChange(previous, current);
+            return autoRollbackChild || recheckOwnership || retryBranch || shouldCopyForChatChange(previous, current);
         },
     };
     return controller;
