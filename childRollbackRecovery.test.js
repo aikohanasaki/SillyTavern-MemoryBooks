@@ -26,7 +26,7 @@ class CloneOnReadCache extends Map {
 function harness() {
     const state = {
         chat: 'child', commands: [], saves: [], stopAfter: null, switchOnSave: false,
-        warnings: [], errors: [], memoryCountRefreshes: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
+        warnings: [], errors: [], events: [], memoryCountRefreshes: [], reads: [], storedReads: [], loadRequests: [], parentChecks: [], writtenBooks: [],
         metadata: { main_chat: 'parent', world_info: 'Stale Chat Book' },
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
@@ -144,7 +144,8 @@ function harness() {
         chat_metadata: state.metadata,
         saveMetadataForCurrentContext: () => state.metadataSaves.push({ chatId: state.chat, ...state.markers }),
         invalidatePendingProgress: () => {},
-        eventSource: { emit: () => {} }, event_types: { WORLDINFO_UPDATED: 'worldinfo-updated' }, MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
+        eventSource: { emit: (...args) => state.events.push(args) },
+        event_types: { WORLDINFO_UPDATED: 'worldinfo-updated' }, MEMORY_TIER_CACHE_REFRESH_EVENT: 'refresh',
         refreshMemoryTierMacroCache: () => state.memoryCountRefreshes.push(state.cache.has('book')),
         refreshMemoryBoundaryUi: () => {}, refreshPopupContent: async () => {},
         toastr: { success: () => {}, warning: key => state.warnings.push(key), error: message => state.errors.push(message) },
@@ -843,6 +844,80 @@ test('compensation accepts a dependent already restored to its original contents
     assert.deepEqual(state.disk, canonical);
     assert.deepEqual(state.extraBooks.zcompanion, dependent);
     assert.deepEqual(state.cache.get('zcompanion'), dependent);
+    assert.deepEqual(state.events, [['worldinfo-updated', 'zcompanion', dependent]]);
     assert.deepEqual(state.commands, []);
     assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_Conflict']);
 });
+
+
+test('a saved edit during the final parent lookup stops checkpoint and unhide', async () => {
+    const state = harness();
+    state.updateCheckpoint = true;
+    state.beforeParentCheck = async () => {
+        if (state.parentChecks.length !== 4 || state.writtenBooks.length !== 1) return;
+        await Promise.resolve();
+        state.disk.externalChange = true;
+    };
+    await state.run();
+    assert.equal(state.disk.externalChange, true);
+    assert.ok(state.disk[receiptKey]);
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual(state.commands, []);
+    assert.deepEqual(state.metadataSaves, []);
+    assert.match(state.errors[0], /STMemoryBooks_AutoRollback_Conflict/);
+});
+
+test('a dependent edit during the canonical parent lookup is caught by compensation', async () => {
+    const state = linkedBooks('book');
+    const canonical = structuredClone(state.disk);
+    const dependentEdit = { ...structuredClone(state.extraBooks.zcompanion), externalChange: true };
+    state.beforeParentCheck = async () => {
+        if (state.writtenBooks.length !== 1 || state.reads.at(-1) !== 'book') return;
+        await Promise.resolve();
+        state.extraBooks.zcompanion = dependentEdit;
+    };
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book']);
+    assert.deepEqual(state.disk, canonical);
+    assert.deepEqual(state.extraBooks.zcompanion, dependentEdit);
+    assert.deepEqual(state.commands, []);
+    assert.match(state.errors[0], /STMemoryBooks_AutoRollback_Conflict/);
+});
+
+for (const phase of ['reconciliation', 'compensation']) {
+    test(`an unresolved canonical during ${phase} blocks linked restores but leaves independent recovery eligible`, async () => {
+        const state = linkedBooks('zcompanion');
+        state.groupBindings.Bob = 'a-linked-copy';
+        state.groupBindings.Casey = 'independent';
+        state.verifiedNames.push('a-linked-copy', 'independent');
+        state.disk.entries[3] = linkedEntries('book', 3);
+        state.extraBooks['a-linked-copy'] = { entries: { 4: linkedEntries('book', 4, 3) } };
+        const independent = { entries: { 5: { uid: 5, start: 33, end: 44 } } };
+        state.extraBooks.independent = structuredClone(independent);
+        let firstReadback = true;
+        state.beforeStoredRead = name => {
+            if (name !== 'zcompanion' || !state.writtenBooks.includes(name)) return;
+            if (firstReadback || phase === 'reconciliation') {
+                firstReadback = false;
+                return { ok: false, status: 500 };
+            }
+        };
+        if (phase === 'compensation') {
+            state.beforeBookWrite = (name, data) => {
+                if (name === 'zcompanion' && !data[receiptKey]) return 'ignored';
+            };
+        }
+
+        await state.run();
+        const restored = phase === 'compensation' ? ['zcompanion', 'independent'] : ['independent'];
+        assert.deepEqual(state.writtenBooks, ['a-linked-copy', 'book', 'independent', 'zcompanion', ...restored]);
+        assert.deepEqual(state.extraBooks.independent, independent);
+        for (const book of [state.disk, state.extraBooks.zcompanion, state.extraBooks['a-linked-copy']]) {
+            assert.deepEqual(book.entries, {});
+            assert.ok(book[receiptKey]);
+        }
+        assert.deepEqual(state.commands, []);
+        assert.match(state.errors[0], /STMemoryBooks_AutoRollback_CompensationFailed:.*a-linked-copy.*book.*zcompanion/);
+        assert.doesNotMatch(state.errors[0], /independent/);
+    });
+}

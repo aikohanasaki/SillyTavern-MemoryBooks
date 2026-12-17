@@ -13043,11 +13043,6 @@ function rollbackRecoveryFailure(error, failures) {
 async function saveChildRollbackLorebooks(states, childRollback, { dependentsByBook, verifyStates } = {}) {
   const attempted = [];
   const possiblyChanged = new Set();
-  const reportUnresolved = (originalError, name, recoveryError) => rollbackRecoveryFailure(
-    originalError,
-    Array.from(possiblyChanged, book =>
-      book === name ? `${book}: ${recoveryError?.message || recoveryError}` : book),
-  );
   const prepareWrite = async (name, fingerprint, { dependents = [], restoring } = {}) => {
     const checkStored = async () => {
       const stored = await readStoredChildRollbackBook(name);
@@ -13132,11 +13127,11 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       });
     }
     if (verifyStates) {
+      await childRollback.assertParentIsolation();
       for (const state of verifyStates) {
         await verifyStoredChildRollbackBook(state.name, getLorebookDataFingerprint(state.data));
         childRollback.assertIsolation();
       }
-      await childRollback.assertParentIsolation();
       for (const state of verifyStates) {
         assertChildRollbackCache(state.name, getLorebookDataFingerprint(state.data));
       }
@@ -13146,6 +13141,12 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       for (const attempt of attempted.filter(item => !item.confirmed)) repairOwnCache(attempt);
       throw error;
     }
+    const unresolved = new Map();
+    const blockDependentRestores = name => {
+      for (const dependent of dependentsByBook?.get(name) ?? []) {
+        if (!unresolved.has(dependent)) unresolved.set(dependent, null);
+      }
+    };
     // Reconcile ambiguous acknowledgements before restoring any linked book.
     for (const attempt of attempted.filter(item => !item.confirmed)) {
       try {
@@ -13154,11 +13155,18 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       } catch (recoveryError) {
         repairOwnCache(attempt);
         if (recoveryError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw recoveryError;
-        throw reportUnresolved(error, attempt.name, recoveryError);
+        unresolved.set(attempt.name, recoveryError);
       }
     }
 
-    for (const attempt of attempted.filter(item => item.confirmed).reverse()) {
+    // Canonicals are visited before their dependents, so a failed restore
+    // blocks that part of the graph without stopping unrelated restores.
+    for (const attempt of attempted.slice().reverse()) {
+      if (!possiblyChanged.has(attempt.name)) continue;
+      if (unresolved.has(attempt.name)) {
+        blockDependentRestores(attempt.name);
+        continue;
+      }
       const restore = {
         name: attempt.name, output: structuredClone(attempt.originalData),
         originalFingerprint: attempt.writtenFingerprint, writtenFingerprint: attempt.originalFingerprint,
@@ -13178,21 +13186,29 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
           if (started && !restore.confirmed) repairOwnCache(restore);
           throw recoveryError;
         }
+        let failure = recoveryError;
         if (started && !restore.confirmed) {
           try {
             await reconcile(restore);
           } catch (readError) {
             repairOwnCache(restore);
             if (readError?.code === "STMB_CHILD_ROLLBACK_ISOLATION") throw readError;
-            throw reportUnresolved(error, restore.name, readError);
+            failure = readError;
           }
           if (restore.confirmed) {
             possiblyChanged.delete(restore.name);
             continue;
           }
         }
-        throw reportUnresolved(error, restore.name, recoveryError);
+        unresolved.set(restore.name, failure);
+        blockDependentRestores(restore.name);
       }
+    }
+    if (possiblyChanged.size > 0) {
+      throw rollbackRecoveryFailure(error, Array.from(possiblyChanged, name => {
+        const failure = unresolved.get(name);
+        return failure ? `${name}: ${failure?.message || failure}` : name;
+      }));
     }
     throw error;
   }
