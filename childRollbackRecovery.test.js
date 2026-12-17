@@ -36,7 +36,7 @@ function harness() {
         selectedBook: 'book', verifiedNames: ['book'], groupBindings: {}, groupLocks: {},
         parentNames: ['Parent Book'], parentAvailable: true,
         cache: new CloneOnReadCache(),
-        storedOverrides: {},
+        storedOverrides: {}, presenceRequests: [], worldInfoListStatus: 200,
         extraBooks: { 'Stale Chat Book': { entries: { 1: { uid: 1, start: 10, end: 12 } } } },
         markers: { highestMemoryProcessed: 44 }, metadataSaves: [],
         disk: { entries: { 1: { uid: 1, start: 10, end: 12 }, 2: { uid: 2, start: 33, end: 44 } } },
@@ -120,9 +120,20 @@ function harness() {
         worldInfoCache: state.cache,
         getRequestHeaders: () => ({}),
         fetch: async (url, request) => {
-            const { name } = JSON.parse(request.body);
+            assert.equal(request.method, 'POST');
+            if (url === '/api/worldinfo/list' || url === '/api/settings/get') {
+                assert.equal(request.cache, 'no-store');
+                state.presenceRequests.push(url);
+                const overridden = await state.beforePresenceRead?.(url, request.signal);
+                if (overridden) return overridden;
+                const names = ['book', ...Object.keys(state.extraBooks)].filter(name => getDisk(name) != null);
+                if (url === '/api/settings/get') return { ok: true, json: async () => ({ world_names: names }) };
+                if (state.worldInfoListStatus !== 200) return { ok: false, status: state.worldInfoListStatus };
+                return { ok: true, json: async () => names.map(name => ({ file_id: name, name: `Title for ${name}` })) };
+            }
             assert.equal(url, '/api/worldinfo/get');
             assert.equal(request.cache, 'no-cache');
+            const { name } = JSON.parse(request.body);
             if (firstReadInLane) {
                 firstReadInLane = false;
                 state.reads.push(name);
@@ -131,7 +142,7 @@ function harness() {
             state.storedReads.push(name);
             const response = await state.beforeStoredRead?.(name, request.signal);
             if (response) return response;
-            return { ok: true, json: async () => structuredClone(state.storedOverrides[name] ?? getDisk(name)) };
+            return { ok: true, json: async () => structuredClone(state.storedOverrides[name] ?? getDisk(name) ?? { entries: {} }) };
         },
         loadWorldInfo: async name => {
             if (!loadingInitialBooks) {
@@ -265,11 +276,18 @@ test('refuses a queued child rollback when the same chat changes to a different 
     const state = harness();
     const blocker = Promise.withResolvers();
     state.queueBehind(blocker.promise);
+    let enteredIdleWait = false;
+    state.beforeIdle = () => { enteredIdleWait = true; };
     const rollback = state.run();
-    state.selectedBook = 'Another Copy';
-    state.verifiedNames = ['Another Copy'];
-    blocker.resolve();
-    await rollback;
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(enteredIdleWait, false);
+        state.selectedBook = 'Another Copy';
+        state.verifiedNames = ['Another Copy'];
+    } finally {
+        blocker.resolve();
+        await rollback;
+    }
     assert.deepEqual(state.warnings, [isolationWarning]);
     assert.deepEqual(state.parentChecks, []);
     assert.deepEqual(state.loadRequests, []);
@@ -279,10 +297,17 @@ test('a queued child rollback exits if the same chat finished recovery while wai
     const state = harness();
     const blocker = Promise.withResolvers();
     state.queueBehind(blocker.promise);
+    let enteredIdleWait = false;
+    state.beforeIdle = () => { enteredIdleWait = true; };
     const rollback = state.run();
-    state.metadata.STMemoryBooks = { autoRollbackForChild: { version: 1, status: 'completed', childChatId: 'child' } };
-    blocker.resolve();
-    await rollback;
+    try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(enteredIdleWait, false);
+        state.metadata.STMemoryBooks = { autoRollbackForChild: { version: 1, status: 'completed', childChatId: 'child' } };
+    } finally {
+        blocker.resolve();
+        await rollback;
+    }
     assert.deepEqual(state.warnings, []);
     assert.deepEqual(state.parentChecks, []);
     assert.deepEqual(state.writtenBooks, []);
@@ -997,7 +1022,7 @@ for (const change of ['new Memory in saved book', 'new Memory in pending book', 
 }
 
 for (const canonicalChange of ['canonical removed', 'unrelated edit']) {
-    test(`dependent compensation rechecks a restored canonical after ${canonicalChange}`, async () => {
+    test(`dependent compensation rechecks a restored canonical after ${canonicalChange} during the parent lookup`, async () => {
         const state = linkedBooks('book');
         const originalDependent = structuredClone(state.extraBooks.zcompanion);
         let failOnce = true;
@@ -1006,12 +1031,16 @@ for (const canonicalChange of ['canonical removed', 'unrelated edit']) {
             failOnce = false;
             return { ok: false, status: 500 };
         };
-        state.beforeBookRead = name => {
-            if (name !== 'zcompanion' || state.writtenBooks.length !== 3) return;
+        let edited = false;
+        state.beforeParentCheck = async () => {
+            if (state.reads.at(-1) !== 'zcompanion' || state.writtenBooks.length !== 3) return;
+            await Promise.resolve();
             if (canonicalChange === 'canonical removed') state.disk.entries = {};
             else state.disk.unrelated = true;
+            edited = true;
         };
         await state.run();
+        assert.equal(edited, true);
         assert.deepEqual(state.commands, []);
         if (canonicalChange === 'canonical removed') {
             assert.deepEqual(state.writtenBooks, ['zcompanion', 'book', 'book']);
@@ -1025,6 +1054,79 @@ for (const canonicalChange of ['canonical removed', 'unrelated edit']) {
     });
 }
 
+
+for (const api of ['world-info list', 'legacy settings']) {
+    test(`a cold-cache missing book cannot resume as an empty book using ${api}`, async () => {
+        const state = await openInterruptedBooks();
+        if (api === 'legacy settings') state.worldInfoListStatus = 404;
+        delete state.extraBooks.zother;
+        assert.equal(state.cache.has('zother'), false);
+        state.updateCheckpoint = true;
+
+        await state.run();
+
+        assert.deepEqual(state.writtenBooks, ['book']);
+        assert.equal(state.extraBooks.zother, undefined);
+        assert.ok(state.disk[receiptKey]);
+        assert.deepEqual(state.commands, []);
+        assert.deepEqual(state.metadataSaves, []);
+        assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
+        assert.deepEqual(state.presenceRequests, api === 'legacy settings'
+            ? ['/api/worldinfo/list', '/api/settings/get'] : ['/api/worldinfo/list']);
+        assert.equal(state.metadata.STMemoryBooks?.autoRollbackForChild, undefined);
+    });
+
+    test(`a cold-cache empty book with a verified filename can resume using ${api}`, async () => {
+        const state = await openInterruptedBooks();
+        if (api === 'legacy settings') state.worldInfoListStatus = 404;
+        state.extraBooks.zother = { entries: {} };
+        assert.equal(state.cache.has('zother'), false);
+
+        await state.run();
+
+        assert.deepEqual(state.errors, []);
+        assert.deepEqual(state.extraBooks.zother, { entries: {} });
+        assert.equal(state.disk[receiptKey], undefined);
+        assert.equal(state.metadata.STMemoryBooks.autoRollbackForChild.status, 'completed');
+        assert.ok(state.presenceRequests.includes(api === 'legacy settings' ? '/api/settings/get' : '/api/worldinfo/list'));
+    });
+}
+
+test('a successful list without the filename cannot be overridden by the display name', async () => {
+    const state = await openInterruptedBooks();
+    delete state.extraBooks.zother;
+    state.beforePresenceRead = () => ({ ok: true, json: async () => [{ file_id: 'other', name: 'zother' }] });
+    await state.run();
+    assert.deepEqual(state.writtenBooks, ['book']);
+    assert.deepEqual(state.presenceRequests, ['/api/worldinfo/list']);
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
+});
+
+test('a failed modern list does not count as confirmation of an empty book', async () => {
+    const state = harness();
+    state.disk = { entries: {} };
+    state.worldInfoListStatus = 500;
+    await state.run();
+    assert.deepEqual(state.errors, ['STMemoryBooks_AutoRollback_LoadFailed']);
+    assert.deepEqual(state.presenceRequests, ['/api/worldinfo/list']);
+    assert.deepEqual(state.writtenBooks, []);
+});
+
+test('a stalled legacy existence check is bounded by the book deadline', async () => {
+    const state = harness();
+    state.disk = { entries: {} };
+    state.worldInfoListStatus = 404;
+    let signal;
+    state.beforePresenceRead = (url, suppliedSignal) => {
+        if (url !== '/api/settings/get') return;
+        signal = suppliedSignal;
+        return { ok: true, json: () => new Promise(() => {}) };
+    };
+    await state.run();
+    assert.equal(signal.aborted, true);
+    assert.deepEqual(state.errors, ['Memory Book request timed out.']);
+    assert.deepEqual(state.writtenBooks, []);
+});
 
 test('a legacy unhide-only receipt still replays and clears', async () => {
     const state = harness();

@@ -13064,6 +13064,24 @@ async function readChildRollbackPlan(states, receipts, boundary, parentChatId) {
   return { plan, books, applied };
 }
 
+async function hasStoredChildRollbackBook(name, signal) {
+  const options = {
+    method: "POST", headers: getRequestHeaders(), cache: "no-store",
+    body: "{}", signal,
+  };
+  const listing = await fetch("/api/worldinfo/list", options);
+  if (listing.ok) {
+    const books = await listing.json();
+    return Array.isArray(books) && books.some(book => book?.file_id === name);
+  }
+
+  // SillyTavern 1.14 lists filenames in settings instead of the world-info API.
+  if (listing.status !== 404 && listing.status !== 405) return false;
+  const settings = await fetch("/api/settings/get", options);
+  const names = settings.ok ? (await settings.json())?.world_names : null;
+  return Array.isArray(names) && names.includes(name);
+}
+
 async function readStoredChildRollbackBook(name) {
   const controller = new AbortController();
   let timer;
@@ -13077,7 +13095,15 @@ async function readStoredChildRollbackBook(name) {
     const request = fetch("/api/worldinfo/get", {
       method: "POST", headers: getRequestHeaders(), cache: "no-cache",
       body: JSON.stringify({ name }), signal: controller.signal,
-    }).then(response => response.ok ? response.json() : null);
+    }).then(async response => {
+      const data = response.ok ? await response.json() : null;
+      const entries = data?.entries;
+      // The host returns this same payload when the named file is absent.
+      if (entries && typeof entries === "object" && !Array.isArray(entries)
+        && Object.keys(data).length === 1 && Object.keys(entries).length === 0
+        && !(await hasStoredChildRollbackBook(name, controller.signal))) return null;
+      return data;
+    });
     const data = await Promise.race([deadline, request]);
     if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new Error(tr(
@@ -13132,15 +13158,15 @@ async function saveChildRollbackLorebooks(states, childRollback, { dependentsByB
       await verifyStoredChildRollbackBook(dependent.name, dependent.writtenFingerprint);
       childRollback.assertIsolation();
     }
+    await childRollback.assertParentIsolation();
     for (const [canonicalName, uids] of requiredCanonicals) {
       const canonical = await readStoredChildRollbackBook(canonicalName);
       childRollback.assertIsolation();
       const original = originalByName.get(canonicalName);
       if (!hasRollbackCanonicalEntries(canonical, original, uids)) throw rollbackBookConflict(canonicalName);
     }
-    await childRollback.assertParentIsolation();
-    // The parent lookup can overlap an edit to this book. Keep its final
-    // storage read next to the save, with only local checks in between.
+    // Remote lookups can overlap an edit to the target. Keep its final storage
+    // read next to the save, with only local checks in between.
     if (!(await checkStored())) return false;
     assertChildRollbackCache(name, fingerprint, ...(restoring ? [restoring.originalFingerprint] : []));
     for (const dependent of dependents) {
