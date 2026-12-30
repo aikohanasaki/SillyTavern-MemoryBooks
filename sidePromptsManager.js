@@ -489,9 +489,19 @@ export async function loadSidePrompts() {
         const parsed = parseJsonOrNull(text);
 
         // If looks like old V1 -> migrate to V2
+        let migrated = null;
         if (looksLikeV1(parsed)) {
             console.log(`${MODULE_NAME}: ${translate('Migrating side prompts file from V1(type) to V2(triggers)', 'STMemoryBooks_MigratingSidePrompts')}`);
-            data = normalizeDoc(migrateV1toV2(parsed));
+            try {
+                migrated = normalizeDoc(migrateV1toV2(parsed));
+            } catch (error) {
+                // Handled as an invalid file below
+                console.warn(`${MODULE_NAME}: Could not migrate the side prompts file`, error);
+            }
+        }
+
+        if (migrated) {
+            data = migrated;
             await saveDoc(data);
         } else if (!validateSidePromptsFileV2(parsed)) {
             // Validate as V2; if invalid keep a copy and generate base

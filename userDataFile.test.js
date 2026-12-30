@@ -149,6 +149,54 @@ for (const [title, file] of Object.entries(FILES)) {
     });
 }
 
+for (const invalid of ['[]', '{"version":1,"settings":[{"name":"Mine","entries":[]}]}']) {
+    test(`context: keeps a copy of a file with the content ${invalid}`, async () => {
+        const { server, manager } = harness(FILES.context, invalid);
+        await manager.load();
+        assert.ok([...server.files].some(([name, text]) => name !== FILES.context.name && text === invalid));
+    });
+}
+
+test('context: a file without settings or migration is still accepted', async () => {
+    const { server, manager } = harness(FILES.context, '{"version":1}');
+    await manager.load();
+    assert.deepEqual([...server.files.keys()], [FILES.context.name]);
+});
+
+const V1_PROMPT = { type: 'tracker', name: 'Mine', enabled: true, prompt: 'Custom' };
+
+test('side: migrates a V1 file', async () => {
+    const { server, manager } = harness(FILES.side, JSON.stringify({ version: 1, prompts: { mine: V1_PROMPT } }));
+    await manager.load();
+    assert.deepEqual([...server.files.keys()], [FILES.side.name]);
+    const { mine } = JSON.parse(server.files.get(FILES.side.name)).prompts;
+    assert.equal(mine.prompt, 'Custom');
+    assert.equal(mine.triggers.onInterval.visibleMessages, 50);
+});
+
+test('side: keeps a copy of a V1 file that cannot be migrated', async () => {
+    const stored = JSON.stringify({ version: 1, prompts: { mine: V1_PROMPT, broken: null } });
+    const { server, manager } = harness(FILES.side, stored);
+    await manager.load();
+    assert.ok([...server.files].some(([name, text]) => name !== FILES.side.name && text === stored));
+});
+
+test('the settings popup shows an error if a file could not be read', async () => {
+    const source = readFileSync(new URL('./index.js', import.meta.url), 'utf8')
+        .match(/^async function showSettingsPopup\(\) \{[\s\S]*?^\}/m)[0];
+    const errors = [];
+    const showSettingsPopup = vm.runInNewContext(`(${source})`, {
+        initializeSettings: () => ({}),
+        reconcileCurrentManualGroupStloFilters: async () => {},
+        buildSettingsTemplateData: async () => { throw new TypeError('Failed to fetch'); },
+        translate: value => value,
+        toastr: { error: message => errors.push(message) },
+        console: { error() {} },
+    });
+    await showSettingsPopup();
+    assert.deepEqual(errors, ['Failed to open settings']);
+});
+
 test('consolidation: rebuilding does not replace a file that could not be read', async () => {
     const file = FILES.consolidation;
     const { server, manager } = harness(file, JSON.stringify(file.content));

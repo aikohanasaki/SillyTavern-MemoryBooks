@@ -156,7 +156,9 @@ export async function loadContextSettings(options = {}) {
         await saveDoc(data);
     } else {
         const raw = parseJsonOrNull(text);
-        const parsed = raw && typeof raw === 'object' ? normalizeDoc(raw) : null;
+        const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+        // Check before normalizing, which would replace unusable settings with an empty list
+        const parsed = isObject(raw) && (raw.settings == null || isObject(raw.settings)) ? normalizeDoc(raw) : null;
         if (!validateDoc(parsed)) {
             if (options.readOnly) {
                 throw new Error('Context settings file failed validation.');
