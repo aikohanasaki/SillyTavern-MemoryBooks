@@ -29,6 +29,16 @@ test('all tier macros count independently including disabled summaries', () => {
     assert.equal(handlers.get('memside')(), '0');
 });
 
+test('base memory types and missing types resolve to numeric tier zero', () => {
+    for (const type of [undefined, null, '', 'memory']) {
+        assert.equal(tiers.getSummaryTypeTier(type), 0, `type: ${String(type)}`);
+    }
+});
+
+test('legacy summary types ignore surrounding whitespace and case', () => {
+    assert.equal(tiers.getSummaryTypeTier(' Chapter '), 2);
+});
+
 test('registered targets and irregular plurals', () => {
     assert.equal(tiers.SUMMARY_TARGETS.length, 17);
     for (const { tier, key } of tiers.SUMMARY_TARGETS) {
