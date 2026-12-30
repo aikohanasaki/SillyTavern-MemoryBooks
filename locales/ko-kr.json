@@ -1607,5 +1607,22 @@
   "STMemoryBooks_Consolidation_DefaultPromptHelp": "단일 또는 다중 통합을 선택하여 이후 통합 대화 상자의 초기 프롬프트로 설정하세요. 실행할 때마다 변경할 수 있습니다.",
   "STMemoryBooks_Consolidation_ConnectionProfile": "통합 연결 프로필",
   "STMemoryBooks_Consolidation_UseChatProfile": "채팅/기본 프로필 사용",
-  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "모든 통합 프롬프트와 통합된 요약 재생성에 적용됩니다. 채팅 프로필의 연결을 재정의합니다."
+  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "모든 통합 프롬프트와 통합된 요약 재생성에 적용됩니다. 채팅 프로필의 연결을 재정의합니다.",
+  "STMemoryBooks_Tier_arc": "??",
+  "STMemoryBooks_Tier_chapter": "?",
+  "STMemoryBooks_Tier_book": "?",
+  "STMemoryBooks_Tier_legend": "??",
+  "STMemoryBooks_Tier_series": "???",
+  "STMemoryBooks_Tier_epic": "???",
+  "STMemoryBooks_Tier_odyssey": "????",
+  "STMemoryBooks_Tier_saga": "??",
+  "STMemoryBooks_Tier_annal": "??",
+  "STMemoryBooks_Tier_chronicle": "???",
+  "STMemoryBooks_Tier_era": "??",
+  "STMemoryBooks_Tier_dynasty": "??",
+  "STMemoryBooks_Tier_age": "??",
+  "STMemoryBooks_Tier_mythos": "??",
+  "STMemoryBooks_Tier_canon": "??",
+  "STMemoryBooks_Tier_pantheon": "???",
+  "STMemoryBooks_Tier_cosmogony": "????"
 }

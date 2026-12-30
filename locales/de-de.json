@@ -1607,5 +1607,22 @@
   "STMemoryBooks_Consolidation_DefaultPromptHelp": "Wählen Sie Einzel- oder Mehrfachkonsolidierung als anfänglichen Prompt für künftige Konsolidierungsdialoge. Sie können ihn für jeden Durchlauf ändern.",
   "STMemoryBooks_Consolidation_ConnectionProfile": "Verbindungsprofil für die Konsolidierung",
   "STMemoryBooks_Consolidation_UseChatProfile": "Chat-/Standardprofil verwenden",
-  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Gilt für alle Konsolidierungs-Prompts und die Neugenerierung konsolidierter Zusammenfassungen. Überschreibt die Verbindung des Chat-Profils."
+  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Gilt für alle Konsolidierungs-Prompts und die Neugenerierung konsolidierter Zusammenfassungen. Überschreibt die Verbindung des Chat-Profils.",
+  "STMemoryBooks_Tier_arc": "Bogen",
+  "STMemoryBooks_Tier_chapter": "Kapitel",
+  "STMemoryBooks_Tier_book": "Buch",
+  "STMemoryBooks_Tier_legend": "Legende",
+  "STMemoryBooks_Tier_series": "Reihe",
+  "STMemoryBooks_Tier_epic": "Epos",
+  "STMemoryBooks_Tier_odyssey": "Odyssee",
+  "STMemoryBooks_Tier_saga": "Saga",
+  "STMemoryBooks_Tier_annal": "Annale",
+  "STMemoryBooks_Tier_chronicle": "Chronik",
+  "STMemoryBooks_Tier_era": "?ra",
+  "STMemoryBooks_Tier_dynasty": "Dynastie",
+  "STMemoryBooks_Tier_age": "Zeitalter",
+  "STMemoryBooks_Tier_mythos": "Mythos",
+  "STMemoryBooks_Tier_canon": "Kanon",
+  "STMemoryBooks_Tier_pantheon": "Pantheon",
+  "STMemoryBooks_Tier_cosmogony": "Kosmogonie"
 }

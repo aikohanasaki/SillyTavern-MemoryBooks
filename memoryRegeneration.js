@@ -1,20 +1,12 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { getSummaryTypeTier } from './summaryTiers.js';
 import { CONSOLIDATION_REGENERATION_PRESET_KEY } from './constants.js';
 
 export const SIDE_PROMPT_REGENERATION_METADATA_KEY = 'STMB_sidePromptRegeneration';
 export const SIDE_PROMPT_REGENERATION_SNAPSHOT_VERSION = 2;
 export const LEGACY_SIDE_PROMPT_REGENERATION_SNAPSHOT_VERSION = 1;
-
-const CONSOLIDATION_TYPE_TIERS = Object.freeze({
-    arc: 1,
-    chapter: 2,
-    book: 3,
-    legend: 4,
-    series: 5,
-    epic: 6,
-});
 
 export function getEntryUid(entry) {
     const uid = entry?.uid;
@@ -151,7 +143,7 @@ export function getEntryTier(entry) {
         return Number.isFinite(tier) && tier > 0 ? Math.trunc(tier) : 1;
     }
     if (entry.stmbArc === true) return 1;
-    return CONSOLIDATION_TYPE_TIERS[String(entry.type || '').trim().toLowerCase()] || 0;
+    return getSummaryTypeTier(entry.type);
 }
 
 export function isBaseMemoryEntry(entry) {

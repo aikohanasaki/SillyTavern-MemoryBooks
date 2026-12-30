@@ -27,6 +27,7 @@ import {
   getDefaultSummaryTitleFormat,
   getSourceTierForTarget,
   getSummaryTierLabel,
+  MAX_SUMMARY_TIER, pluralizeSummaryLabel, requireSummaryTarget,
   getSummaryTypeKey,
   isSummaryEntry,
 } from "./summaryTiers.js";
@@ -238,7 +239,7 @@ export function resolveSummaryPromptPlaceholders(
     )
     .replace(
       /\{\{\s*stmbparenttier\s*\}\}/gi,
-      getSummaryTierLabel(resolvedParentTier),
+      parentTier == null && Number(targetTier) === MAX_SUMMARY_TIER ? "" : getSummaryTierLabel(resolvedParentTier),
     );
 }
 
@@ -481,8 +482,7 @@ export function buildSummaryAnalysisPrompt({
   );
   const targetLabel = getSummaryTierLabel(targetTier).toUpperCase();
   const childTierLabel = getSummaryTierLabel(getSourceTierForTarget(targetTier));
-  const childPlural =
-    /y$/i.test(childTierLabel) ? `${childTierLabel.slice(0, -1)}ies` : `${childTierLabel}s`;
+  const childPlural = pluralizeSummaryLabel(childTierLabel);
   const childPluralLabel = childPlural.toUpperCase();
   const acceptedSummaries = [];
   const previous = [];
@@ -1362,6 +1362,7 @@ export async function commitSummaryEntries({
   skipKeywordGeneration = false,
   profileOrConnection = null,
 }) {
+  requireSummaryTarget(targetTier);
   const parentTask = createStmbInFlightTask("ArcAnalysis:commit");
   const runEpoch = parentTask.epoch;
   try {

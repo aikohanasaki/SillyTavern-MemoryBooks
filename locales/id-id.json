@@ -1607,5 +1607,22 @@
   "STMemoryBooks_Consolidation_DefaultPromptHelp": "Pilih konsolidasi tunggal atau multi sebagai prompt awal untuk dialog konsolidasi berikutnya. Anda dapat mengubahnya setiap kali dijalankan.",
   "STMemoryBooks_Consolidation_ConnectionProfile": "Profil koneksi konsolidasi",
   "STMemoryBooks_Consolidation_UseChatProfile": "Gunakan profil chat/default",
-  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Berlaku untuk semua prompt konsolidasi dan pembuatan ulang ringkasan terkonsolidasi. Menggantikan koneksi profil chat."
+  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Berlaku untuk semua prompt konsolidasi dan pembuatan ulang ringkasan terkonsolidasi. Menggantikan koneksi profil chat.",
+  "STMemoryBooks_Tier_arc": "Alur",
+  "STMemoryBooks_Tier_chapter": "Bab",
+  "STMemoryBooks_Tier_book": "Buku",
+  "STMemoryBooks_Tier_legend": "Legenda",
+  "STMemoryBooks_Tier_series": "Seri",
+  "STMemoryBooks_Tier_epic": "Epos",
+  "STMemoryBooks_Tier_odyssey": "Odise",
+  "STMemoryBooks_Tier_saga": "Saga",
+  "STMemoryBooks_Tier_annal": "Anales",
+  "STMemoryBooks_Tier_chronicle": "Kronik",
+  "STMemoryBooks_Tier_era": "Era",
+  "STMemoryBooks_Tier_dynasty": "Dinasti",
+  "STMemoryBooks_Tier_age": "Zaman",
+  "STMemoryBooks_Tier_mythos": "Mitos",
+  "STMemoryBooks_Tier_canon": "Kanon",
+  "STMemoryBooks_Tier_pantheon": "Panteon",
+  "STMemoryBooks_Tier_cosmogony": "Kosmogoni"
 }

@@ -1604,5 +1604,22 @@
   "STMemoryBooks_Consolidation_DefaultPromptHelp": "Escolha consolidação única ou múltipla como prompt inicial das próximas janelas de consolidação. Você pode alterá-lo a cada execução.",
   "STMemoryBooks_Consolidation_ConnectionProfile": "Perfil de conexão da consolidação",
   "STMemoryBooks_Consolidation_UseChatProfile": "Usar perfil do chat/padrão",
-  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Aplica-se a todos os prompts de consolidação e à regeneração de resumos consolidados. Substitui a conexão do perfil do chat."
+  "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Aplica-se a todos os prompts de consolidação e à regeneração de resumos consolidados. Substitui a conexão do perfil do chat.",
+  "STMemoryBooks_Tier_arc": "Arco",
+  "STMemoryBooks_Tier_chapter": "Cap?tulo",
+  "STMemoryBooks_Tier_book": "Livro",
+  "STMemoryBooks_Tier_legend": "Lenda",
+  "STMemoryBooks_Tier_series": "S?rie",
+  "STMemoryBooks_Tier_epic": "Epopeia",
+  "STMemoryBooks_Tier_odyssey": "Odisseia",
+  "STMemoryBooks_Tier_saga": "Saga",
+  "STMemoryBooks_Tier_annal": "Anais",
+  "STMemoryBooks_Tier_chronicle": "Cr?nica",
+  "STMemoryBooks_Tier_era": "Era",
+  "STMemoryBooks_Tier_dynasty": "Dinastia",
+  "STMemoryBooks_Tier_age": "Idade",
+  "STMemoryBooks_Tier_mythos": "Mito",
+  "STMemoryBooks_Tier_canon": "C?none",
+  "STMemoryBooks_Tier_pantheon": "Pante?o",
+  "STMemoryBooks_Tier_cosmogony": "Cosmogonia"
 }

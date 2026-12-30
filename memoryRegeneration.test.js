@@ -452,7 +452,7 @@ test('settings focus scrolls, focuses, highlights, and never checks the checkbox
 });
 
 test('every consolidation tier uses the one-pass regeneration-only prompt', () => {
-    for (let tier = 1; tier <= 6; tier++) {
+    for (let tier = 1; tier <= 17; tier++) {
         assert.deepEqual(buildConsolidationRegenerationOptions(4, tier), {
             presetKey: 'arc_regenerate',
             targetTier: tier,

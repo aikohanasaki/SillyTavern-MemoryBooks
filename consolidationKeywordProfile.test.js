@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 import assert from 'node:assert/strict';
+import { MAX_SUMMARY_TIER, requireSummaryTarget, pluralizeSummaryLabel } from './summaryTiers.js';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -30,7 +31,7 @@ function harness() {
         getUIModelSettings: () => ({ model: 'live-model', temperature: 0.2 }),
         normalizeCompletionSource: value => value,
         translate: value => value, tr: () => '', DEFAULT_CONSOLIDATION_KEYWORD_PROMPT: 'Generate keywords',
-        getSourceTierForTarget: tier => tier - 1, getSummaryTierLabel: () => 'Arc',
+        getSourceTierForTarget: tier => tier - 1, MAX_SUMMARY_TIER, requireSummaryTarget, pluralizeSummaryLabel, getSummaryTierLabel: () => 'Arc',
         sendRawCompletionRequest: async request => {
             requests.push(request);
             return { text: '["generated keyword"]' };

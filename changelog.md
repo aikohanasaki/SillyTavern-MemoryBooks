@@ -7,6 +7,9 @@ SPDX-License-Identifier: AGPL-3.0-only
 
 ← [Back to README](readme.md)
 
+## v9.7.0 (December 29, 2026)
+- STMB consolidation tiers are now: Memory → Arc → Chapter → Book → Legend → Series → Epic → Odyssey → Saga → Annal → Chronicle → Era → Dynasty → Age → Mythos → Canon → Pantheon → Cosmogony. 
+
 ## v9.6.1 (December 13, 2026)
 - Token warning bypass properly runs generation.
 

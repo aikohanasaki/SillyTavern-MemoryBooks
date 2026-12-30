@@ -129,7 +129,7 @@ A **lorebook**, also called **World Info** in parts of SillyTavern, is a collect
 A **Memory Book** is an ordinary SillyTavern lorebook used by STMB. It can be opened, edited, reordered, exported, imported, or deleted with normal lorebook tools. Depending on the features used, it may contain:
 
 - scene Memories;
-- Arc, Chapter, Book, Legend, Series, or Epic summaries;
+- Arc, Chapter, Book, Legend, Series, Epic, or higher summaries through Cosmogony;
 - Clip and Topical Clip entries;
 - Side Prompt tracker entries;
 - other STMB-managed entries.
@@ -1375,6 +1375,17 @@ STMB registers integer macros for the effective main Memory Book:
 | `{{memtier4}}` | Legends |
 | `{{memtier5}}` | Series |
 | `{{memtier6}}` | Epics |
+| `{{memtier7}}` | Odysseies |
+| `{{memtier8}}` | Sagas |
+| `{{memtier9}}` | Annals |
+| `{{memtier10}}` | Chronicles |
+| `{{memtier11}}` | Eras |
+| `{{memtier12}}` | Dynasties |
+| `{{memtier13}}` | Ages |
+| `{{memtier14}}` | Mythoi |
+| `{{memtier15}}` | Canons |
+| `{{memtier16}}` | Pantheons |
+| `{{memtier17}}` | Cosmogonies |
 | `{{memclips}}` | Clip entries |
 | `{{memside}}` | Side Prompt entries |
 
@@ -1508,6 +1519,10 @@ Consolidation combines lower-tier STMB Memories or summaries into higher-tier ch
 ```text
 Scene Memory → Arc → Chapter → Book → Legend → Series → Epic
 ```
+
+All 17 targets support manual consolidation and opt-in automatic prompts. Arc is selected by default. Each target has an independent minimum of five sources by default, adjustable down to one. Automatic progression ends at Cosmogony.
+
+The placeholders `{{stmbtier}}`, `{{stmbchildtier}}` and `{{stmbparenttier}}` name the target, preceding and following tiers. At Cosmogony the implicit parent is empty.
 
 Consolidation works from existing STMB entries, not directly from raw chat.
 

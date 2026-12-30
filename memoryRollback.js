@@ -1,6 +1,7 @@
 // Copyright (C) 2024–2026 Aiko Hanasaki
 // SPDX-License-Identifier: AGPL-3.0-only
 
+import { getSummaryTypeTier } from './summaryTiers.js';
 import { getSidePromptHistoryStreamKey } from './sidePromptHistory.js';
 
 export const ROLLBACK_SCOPE_FULL = 'full';
@@ -21,8 +22,7 @@ function getEntryTier(entry) {
         return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 1;
     }
     if (entry.stmbArc === true) return 1;
-    const legacy = String(entry.type || '').trim().toLowerCase();
-    return ['arc', 'chapter', 'book', 'legend', 'series', 'epic'].indexOf(legacy) + 1;
+    return getSummaryTypeTier(entry.type);
 }
 
 export function isRollbackBaseMemory(entry) {

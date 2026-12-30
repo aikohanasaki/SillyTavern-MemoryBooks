@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { MAX_SUMMARY_TIER, requireSummaryTarget, pluralizeSummaryLabel } from './summaryTiers.js';
 import test from 'node:test';
 import { applyGroupMemoryPolicy, getGroupChatPolicy, getGroupMemoryProfile, isCharacterAwarenessDisabled, usesGroupSidePromptDefault } from './groupChatPolicy.js';
 import { resolveAutomaticSidePromptSet, filterAutomaticSidePromptSetItems } from './sidePromptSetDefaults.js';
@@ -189,7 +190,7 @@ test('consolidation writes suppress explicit, inherited and override filters wit
         createStmbInFlightTask: () => ({ epoch: 1, finish() {} }), throwIfStmbStopped() {},
         extension_settings: {}, getDefaultSummaryTitleFormat: () => '[ARC 000]',
         normalizeLorebookEntrySettings: value => value, getNextSummaryNumber: () => 1,
-        getSummaryTierLabel: () => 'Arc', formatSummaryTitle: () => '[ARC 001]',
+        MAX_SUMMARY_TIER, requireSummaryTarget, pluralizeSummaryLabel, getSummaryTierLabel: () => 'Arc', formatSummaryTitle: () => '[ARC 001]',
         applyLorebookEntrySettings() {}, getSummaryTypeKey: () => 'arc', collectNarratorSourceMetadata: () => ({}),
         makeCharacterFilter, collectSummarySourceCharacterFilter,
         upsertLorebookEntriesBatch: async (_name, _data, entries) => {

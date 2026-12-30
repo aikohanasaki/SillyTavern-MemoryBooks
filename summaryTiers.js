@@ -12,7 +12,43 @@ export const STMB_SUMMARY_TIERS = [
   { tier: 4, key: "legend", label: "Legend" },
   { tier: 5, key: "series", label: "Series" },
   { tier: 6, key: "epic", label: "Epic" },
+  { tier: 7, key: "odyssey", label: "Odyssey" },
+  { tier: 8, key: "saga", label: "Saga" },
+  { tier: 9, key: "annal", label: "Annal" },
+  { tier: 10, key: "chronicle", label: "Chronicle" },
+  { tier: 11, key: "era", label: "Era" },
+  { tier: 12, key: "dynasty", label: "Dynasty" },
+  { tier: 13, key: "age", label: "Age" },
+  { tier: 14, key: "mythos", label: "Mythos" },
+  { tier: 15, key: "canon", label: "Canon" },
+  { tier: 16, key: "pantheon", label: "Pantheon" },
+  { tier: 17, key: "cosmogony", label: "Cosmogony" },
 ];
+
+export const SUMMARY_TARGETS = STMB_SUMMARY_TIERS.slice(1);
+export const MAX_SUMMARY_TIER = SUMMARY_TARGETS.at(-1).tier;
+const typeTiers = new Map(SUMMARY_TARGETS.map(({ key, tier }) => [key, tier]));
+
+export function getSummaryTypeTier(type) {
+  return typeTiers.get(String(type || "").trim().toLowerCase()) ?? 0;
+}
+
+export function requireSummaryTarget(value) {
+  const tier = Number(value);
+  if (!Number.isInteger(tier) || tier < 1 || tier > MAX_SUMMARY_TIER) {
+    throw new RangeError("Invalid consolidation tier");
+  }
+  return tier;
+}
+
+export function pluralizeSummaryLabel(label) {
+  const raw = String(label || "").trim();
+  if (!raw) return "Entries";
+  if (/^series$/i.test(raw)) return raw;
+  if (/^mythos$/i.test(raw)) return raw.slice(0, -1) + "i";
+  if (/[^aeiou]y$/i.test(raw)) return raw.slice(0, -1) + "ies";
+  return raw + "s";
+}
 
 const TIER_MAP = new Map(STMB_SUMMARY_TIERS.map((cfg) => [cfg.tier, cfg]));
 

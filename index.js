@@ -212,6 +212,7 @@ import {
   getEntrySummaryTier,
   getSourceTierForTarget,
   getSummaryTierLabel,
+  MAX_SUMMARY_TIER, SUMMARY_TARGETS, pluralizeSummaryLabel, requireSummaryTarget,
   isEligibleSummarySourceEntry,
   migrateLorebookSummarySchema,
   normalizeSummaryMinChildren,
@@ -660,14 +661,7 @@ const defaultSettings = {
     summaryEntrySettings: {
       ...DEFAULT_LOREBOOK_ENTRY_SETTINGS,
     },
-    summaryTierMinimums: {
-      1: 5,
-      2: 5,
-      3: 5,
-      4: 5,
-      5: 5,
-      6: 5,
-    },
+    summaryTierMinimums: Object.fromEntries(SUMMARY_TARGETS.map(({ tier }) => [tier, getDefaultSummaryMinChildren(tier)])),
   },
   characterMemoryBookLocks: {},
   titleFormat: DEFAULT_TITLE_FORMAT,
@@ -2851,7 +2845,7 @@ function validateSettings(settings) {
       : {};
   const normalizedMinimums = {};
   for (const cfg of STMB_SUMMARY_TIERS) {
-    if (cfg.tier <= 0 || cfg.tier > 6) continue;
+    if (cfg.tier <= 0) continue;
     const fallback = defaultsByTier[cfg.tier] ?? getDefaultSummaryMinChildren(cfg.tier);
     normalizedMinimums[cfg.tier] = normalizeSummaryMinChildren(
       existingMinimums[cfg.tier],
@@ -6728,6 +6722,7 @@ async function runConsolidationPreviewWorkflow({
 async function executeQueuedConsolidationJob(job, jobContext) {
   const payload = job?.payload || {};
   const lorebookName = String(payload.lorebookName || job.lorebookName || "").trim();
+  requireSummaryTarget(payload.targetTier);
   const checkpointIds = Array.isArray(payload.consolidationCheckpointIds) ? payload.consolidationCheckpointIds : [];
   if (checkpointIds.length > 0) {
     const results = [];
@@ -6749,7 +6744,7 @@ async function executeQueuedConsolidationJob(job, jobContext) {
       "STMemoryBooks_Consolidation_RetryNeedsReview",
     ));
   }
-  const targetTier = clampInt(Number(payload.targetTier), 1, 6);
+  const targetTier = requireSummaryTarget(payload.targetTier);
   const selectedEntries = Array.isArray(payload.selectedEntries) ? payload.selectedEntries : [];
   if (!lorebookName || selectedEntries.length === 0) {
     throw new Error("Consolidation job snapshot is incomplete.");
@@ -9344,15 +9339,6 @@ async function importArcPrompts(event, popup) {
   }
 }
 
-function pluralizeSummaryLabel(label) {
-  const raw = String(label || "").trim();
-  if (!raw) return "Entries";
-  if (/series$/i.test(raw)) return raw;
-  if (/memory$/i.test(raw)) return `${raw.slice(0, -1)}ies`;
-  if (/y$/i.test(raw)) return `${raw.slice(0, -1)}ies`;
-  return `${raw}s`;
-}
-
 function normalizeAutoConsolidationTargetTiers(value, options = {}) {
   const fallback = Array.isArray(options?.fallback)
     ? options.fallback
@@ -9374,8 +9360,8 @@ function normalizeAutoConsolidationTargetTiers(value, options = {}) {
       rawValues
         .map((item) => Number(item))
         .filter((item) => Number.isFinite(item))
-        .map((item) => clampInt(Math.trunc(item), 1, 5))
-        .filter((item) => item >= 1 && item <= 5),
+        .filter(Number.isInteger)
+        .filter((item) => item >= 1 && item <= MAX_SUMMARY_TIER),
     ),
   ).sort((a, b) => a - b);
   if (normalized.length) {
@@ -9385,16 +9371,16 @@ function normalizeAutoConsolidationTargetTiers(value, options = {}) {
 }
 
 function getSummaryTierOptions() {
-  return STMB_SUMMARY_TIERS.filter((cfg) => cfg.tier >= 1 && cfg.tier <= 6).map(
+  return SUMMARY_TARGETS.map(
     (cfg) => ({
       value: cfg.tier,
-      label: `${cfg.tier} - ${cfg.label}`,
+      label: `${cfg.tier} - ${translate(cfg.label, "STMemoryBooks_Tier_" + cfg.key)}`,
     }),
   );
 }
 
 function getAutoConsolidationTierOptions() {
-  return getSummaryTierOptions().filter((option) => Number(option.value) <= 5);
+  return getSummaryTierOptions();
 }
 
 async function maybePromptAutoConsolidation(targetTier, lorebookValidation = null) {
@@ -9411,7 +9397,7 @@ async function maybePromptAutoConsolidation(targetTier, lorebookValidation = nul
       return emptyResult;
     }
 
-    const normalizedTargetTier = clampInt(Number(targetTier), 1, 6);
+    const normalizedTargetTier = requireSummaryTarget(targetTier);
     const configuredTargetTiers = normalizeAutoConsolidationTargetTiers(
       settings.moduleSettings.autoConsolidationTargetTiers ??
         settings.moduleSettings.autoConsolidationTargetTier,
@@ -9530,11 +9516,11 @@ async function maybePromptSelectedAutoConsolidation({
     return null;
   }
 
-  const minimumTier = clampInt(Number(minTargetTier), 1, 5);
+  const minimumTier = clampInt(Number(minTargetTier), 1, MAX_SUMMARY_TIER);
   const configuredTargetTiers = normalizeAutoConsolidationTargetTiers(
     settings.moduleSettings.autoConsolidationTargetTiers ??
       settings.moduleSettings.autoConsolidationTargetTier,
-  ).filter((tier) => tier >= minimumTier && tier <= 5);
+  ).filter((tier) => tier >= minimumTier && tier <= MAX_SUMMARY_TIER);
 
   for (const targetTier of configuredTargetTiers) {
     const result = await maybePromptAutoConsolidation(targetTier, lorebookValidation);
@@ -9547,7 +9533,7 @@ async function maybePromptSelectedAutoConsolidation({
 
 function clearAutoConsolidationPromptState(targetTier) {
   const stmbData = getSceneMarkers() || {};
-  const prefix = `${clampInt(Number(targetTier), 1, 6)}:`;
+  const prefix = `${requireSummaryTarget(targetTier)}:`;
   if (
     typeof stmbData.autoConsolidationLastPromptKey === "string" &&
     stmbData.autoConsolidationLastPromptKey.startsWith(prefix)
@@ -9570,9 +9556,9 @@ async function runPostConsolidationCommitFlow({
     return;
   }
 
-  const normalizedTargetTier = clampInt(Number(targetTier), 1, 6);
+  const normalizedTargetTier = requireSummaryTarget(targetTier);
   clearAutoConsolidationPromptState(normalizedTargetTier);
-  if (normalizedTargetTier < 6) {
+  if (normalizedTargetTier < MAX_SUMMARY_TIER) {
     await maybePromptSelectedAutoConsolidation({
       minTargetTier: normalizedTargetTier + 1,
       lorebookValidation: {
@@ -9663,7 +9649,7 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const initialTargetTier = clampInt(
       Number(popupOptions?.initialTargetTier ?? 1),
       1,
-      6,
+      MAX_SUMMARY_TIER,
     );
 
     let content = "";
@@ -9869,7 +9855,7 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
       /* noop */
     }
     const getCurrentTargetTier = () =>
-      clampInt(readIntInput(dlg.querySelector("#stmb-summary-tier"), 1), 1, 6);
+      clampInt(readIntInput(dlg.querySelector("#stmb-summary-tier"), 1), 1, MAX_SUMMARY_TIER);
     const getCandidatesForTier = (targetTier) => {
       const eligibleEntries = allEntries.filter((entry) =>
         isEligibleSummarySourceEntry(entry, getSourceTierForTarget(targetTier)),
@@ -10230,7 +10216,7 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
     const targetTier = clampInt(
       readIntInput(dlg.querySelector("#stmb-summary-tier"), 1),
       1,
-      6,
+      MAX_SUMMARY_TIER,
     );
     const sourceTier = getSourceTierForTarget(targetTier);
     const sourceLabel = getSummaryTierLabel(sourceTier);
@@ -14074,7 +14060,7 @@ async function applyManualFixedSummaryJson(correctedRaw) {
       },
     );
 
-    const targetTier = clampInt(Number(context?.targetTier ?? 1), 1, 6);
+    const targetTier = requireSummaryTarget(context?.targetTier ?? 1);
     const targetLabel = getSummaryTierLabel(targetTier);
     const res = await withStmbWriteLane({ type: "lorebook", name: context.lorebookName }, () => commitSummaryEntries({
       profileOrConnection: context.profileSettings || null,
