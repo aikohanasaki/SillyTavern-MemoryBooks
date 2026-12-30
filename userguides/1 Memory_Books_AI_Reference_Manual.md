@@ -1375,7 +1375,7 @@ STMB registers integer macros for the effective main Memory Book:
 | `{{memtier4}}` | Legends |
 | `{{memtier5}}` | Series |
 | `{{memtier6}}` | Epics |
-| `{{memtier7}}` | Odysseies |
+| `{{memtier7}}` | Odysseys |
 | `{{memtier8}}` | Sagas |
 | `{{memtier9}}` | Annals |
 | `{{memtier10}}` | Chronicles |
@@ -1517,7 +1517,7 @@ Consolidation combines lower-tier STMB Memories or summaries into higher-tier ch
 ### 17.1 Tiers
 
 ```text
-Scene Memory → Arc → Chapter → Book → Legend → Series → Epic
+Scene Memory → Arc → Chapter → Book → Legend → Series → Epic → Odyssey → Saga → Annal → Chronicle → Era → Dynasty → Age → Mythos → Canon → Pantheon → Cosmogony. 
 ```
 
 All 17 targets support manual consolidation and opt-in automatic prompts. Arc is selected by default. Each target has an independent minimum of five sources by default, adjustable down to one. Automatic progression ends at Cosmogony.

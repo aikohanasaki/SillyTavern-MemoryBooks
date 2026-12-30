@@ -10501,14 +10501,13 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
           continue;
         }
         try {
-          let result = null;
-          await withStmbWriteLane({ type: "lorebook", name: workItem.lorebookName }, async () => {
+          const { created, lorebookData: committedLorebook } = await withStmbWriteLane({ type: "lorebook", name: workItem.lorebookName }, async () => {
             const freshLorebook = await loadWorldInfo(workItem.lorebookName);
             if (!freshLorebook?.entries) {
               throw new Error(`Lorebook "${workItem.lorebookName}" could not be loaded.`);
             }
             verifyConsolidationSourceFingerprints(freshLorebook, workItem.sourceFingerprints || {});
-            result = await commitSummaryEntries({
+            const result = await commitSummaryEntries({
               profileOrConnection: consolidationProfile,
               lorebookName: workItem.lorebookName,
               lorebookData: freshLorebook,
@@ -10522,14 +10521,19 @@ async function showSummaryConsolidationPopup(popupOptions = {}) {
               entryMetadata: workItem.entryMetadata,
               applyCharacterFilters,
             });
-            await runPostConsolidationCommitFlow({
+            return {
               created: Array.isArray(result?.results) ? result.results.length : itemCandidates.length,
-              targetTier,
-              lorebookName: workItem.lorebookName,
               lorebookData: freshLorebook,
-            });
+            };
           });
-          totalCreated += Array.isArray(result?.results) ? result.results.length : itemCandidates.length;
+          // The follow-up prompt can start another consolidation in this lorebook's write lane.
+          await runPostConsolidationCommitFlow({
+            created,
+            targetTier,
+            lorebookName: workItem.lorebookName,
+            lorebookData: committedLorebook,
+          });
+          totalCreated += created;
         } catch (e) {
           if (isStmbStopError(e)) return;
           toastr.error(__st_t_tag`Failed to commit summaries for "${workItem.lorebookName}": ${e.message}`, "STMemoryBooks");

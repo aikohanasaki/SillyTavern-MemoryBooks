@@ -1609,7 +1609,7 @@
   "STMemoryBooks_Consolidation_UseChatProfile": "Usar el perfil del chat o el predeterminado",
   "STMemoryBooks_Consolidation_ConnectionProfileHelp": "Se aplica a todos los prompts de consolidación y a la regeneración de resúmenes consolidados. Anula la conexión del perfil del chat.",
   "STMemoryBooks_Tier_arc": "Arco",
-  "STMemoryBooks_Tier_chapter": "Cap?tulo",
+  "STMemoryBooks_Tier_chapter": "Capítulo",
   "STMemoryBooks_Tier_book": "Libro",
   "STMemoryBooks_Tier_legend": "Leyenda",
   "STMemoryBooks_Tier_series": "Serie",
@@ -1617,12 +1617,12 @@
   "STMemoryBooks_Tier_odyssey": "Odisea",
   "STMemoryBooks_Tier_saga": "Saga",
   "STMemoryBooks_Tier_annal": "Anal",
-  "STMemoryBooks_Tier_chronicle": "Cr?nica",
+  "STMemoryBooks_Tier_chronicle": "Crónica",
   "STMemoryBooks_Tier_era": "Era",
-  "STMemoryBooks_Tier_dynasty": "Dinast?a",
+  "STMemoryBooks_Tier_dynasty": "Dinastía",
   "STMemoryBooks_Tier_age": "Edad",
   "STMemoryBooks_Tier_mythos": "Mito",
   "STMemoryBooks_Tier_canon": "Canon",
-  "STMemoryBooks_Tier_pantheon": "Pante?n",
-  "STMemoryBooks_Tier_cosmogony": "Cosmogon?a"
+  "STMemoryBooks_Tier_pantheon": "Panteón",
+  "STMemoryBooks_Tier_cosmogony": "Cosmogonía"
 }
