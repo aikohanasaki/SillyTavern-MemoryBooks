@@ -5,6 +5,7 @@ import { getRequestHeaders } from '../../../../script.js';
 import { getBuiltInPresetPrompts, getDefaultPrompt } from './utils.js';
 import { FILE_NAMES, SCHEMA, DISPLAY_NAME_DEFAULTS, DISPLAY_NAME_I18N_KEYS } from './constants.js';
 import { translate } from '../../../i18n.js';
+import { backupUserDataFile, parseJsonOrNull, readUserDataFile } from './userDataFile.js';
 
 const MODULE_NAME = 'STMemoryBooks-SummaryPromptManager';
 const PROMPTS_FILE = FILE_NAMES.PROMPTS_FILE;
@@ -112,27 +113,18 @@ async function loadOverrides(settings = null) {
     let mustWrite = false;
     let data = null;
 
-    try {
-        const response = await fetch(`/user/files/${PROMPTS_FILE}`, {
-            method: 'GET',
-            credentials: 'include',
-            headers: getRequestHeaders(),
-        });
-
-        if (!response.ok) {
-            // File does not exist. Always create with built-ins (and migrate legacy custom prompts)
-            mustWrite = true;
-        } else {
-            const text = await response.text();
-            data = JSON.parse(text);
-            if (!validatePromptsFile(data)) {
-                // Corrupt or invalid, overwrite with built-ins
-                mustWrite = true;
-            }
-        }
-    } catch (error) {
-        // On any error, create file
+    const text = await readUserDataFile(PROMPTS_FILE);
+    if (text === null) {
+        // File does not exist. Always create with built-ins (and migrate legacy custom prompts)
         mustWrite = true;
+    } else {
+        data = parseJsonOrNull(text);
+        if (!validatePromptsFile(data)) {
+            // Corrupt or invalid, keep a copy and overwrite with built-ins
+            const backupName = await backupUserDataFile(PROMPTS_FILE, text);
+            console.warn(`${MODULE_NAME}: Invalid prompts file; recreating with built-ins. Backup: ${backupName}`);
+            mustWrite = true;
+        }
     }
 
     if (mustWrite) {

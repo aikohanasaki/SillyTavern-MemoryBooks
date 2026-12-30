@@ -11192,7 +11192,21 @@ async function showSettingsPopup() {
     console.warn("STMemoryBooks: Failed to reconcile existing STLO character filters:", error);
     toastr.warning(error?.message || String(error), "STMemoryBooks");
   }
-  const templateData = await buildSettingsTemplateData();
+
+  let templateData;
+  try {
+    templateData = await buildSettingsTemplateData();
+  } catch (error) {
+    console.error("STMemoryBooks: Error loading settings popup:", error);
+    toastr.error(
+      translate(
+        "Failed to open settings",
+        "STMemoryBooks_FailedToOpenSettings",
+      ),
+      "STMemoryBooks",
+    );
+    return;
+  }
 
   const content = DOMPurify.sanitize(settingsTemplate(templateData));
 

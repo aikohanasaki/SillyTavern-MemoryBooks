@@ -5,6 +5,7 @@ import { getRequestHeaders } from '../../../../script.js';
 import { translate } from '../../../i18n.js';
 import { loadWorldInfo, world_names } from '../../../world-info.js';
 import { FILE_NAMES } from './constants.js';
+import { backupUserDataFile, parseJsonOrNull, readUserDataFile } from './userDataFile.js';
 import {
     normalizeAdditionalContextEntries,
     getLorebookEntryDisplayName,
@@ -146,39 +147,29 @@ export async function loadContextSettings(options = {}) {
     if (cachedDoc && !options.forceReload) return cachedDoc;
 
     let data = null;
-    try {
-        const res = await fetch(`/user/files/${CONTEXT_SETTINGS_FILE}`, {
-            method: 'GET',
-            credentials: 'include',
-            headers: getRequestHeaders(),
-        });
-        if (!res.ok) {
+    const text = await readUserDataFile(CONTEXT_SETTINGS_FILE);
+    if (text === null) {
+        if (options.readOnly) {
+            throw new Error('Context settings file does not exist.');
+        }
+        data = createBaseDoc();
+        await saveDoc(data);
+    } else {
+        const raw = parseJsonOrNull(text);
+        const isObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+        // Check before normalizing, which would replace unusable settings with an empty list
+        const parsed = isObject(raw) && (raw.settings == null || isObject(raw.settings)) ? normalizeDoc(raw) : null;
+        if (!validateDoc(parsed)) {
             if (options.readOnly) {
-                throw new Error(`Context settings file could not be loaded: ${res.status} ${res.statusText}`);
+                throw new Error('Context settings file failed validation.');
             }
+            const backupName = await backupUserDataFile(CONTEXT_SETTINGS_FILE, text);
+            console.warn(`${MODULE_NAME}: Invalid context settings file; using a clean document. Backup: ${backupName}`);
             data = createBaseDoc();
             await saveDoc(data);
         } else {
-            const text = await res.text();
-            const parsed = normalizeDoc(JSON.parse(text));
-            if (!validateDoc(parsed)) {
-                if (options.readOnly) {
-                    throw new Error('Context settings file failed validation.');
-                }
-                console.warn(`${MODULE_NAME}: Invalid context settings file; using a clean document.`);
-                data = createBaseDoc();
-                await saveDoc(data);
-            } else {
-                data = parsed;
-            }
+            data = parsed;
         }
-    } catch (error) {
-        if (options.readOnly) {
-            throw error;
-        }
-        console.warn(`${MODULE_NAME}: Error loading context settings; using a clean document.`, error);
-        data = createBaseDoc();
-        await saveDoc(data);
     }
 
     cachedDoc = data;
