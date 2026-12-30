@@ -7,6 +7,7 @@ import { t as __st_t_tag, translate } from '../../../i18n.js';
 import { applySidePromptMacros, collectTemplateRuntimeMacros, hasTemplateRuntimeMacros } from './sidePromptMacros.js';
 import { DEFAULT_CLIP_REVIEW_PROMPT, DEFAULT_CLIP_SUGGESTIONS_PROMPT } from './clipPromptDefaults.js';
 import { CLIP_REVIEW_TEMPLATE_KEY } from './clipReviewPolicy.js';
+import { backupUserDataFile, parseJsonOrNull, readUserDataFile } from './userDataFile.js';
 
 const MODULE_NAME = 'STMemoryBooks-SidePromptsManager';
 const SIDE_PROMPTS_FILE = FILE_NAMES.SIDE_PROMPTS_FILE;
@@ -479,47 +480,34 @@ export async function loadSidePrompts() {
 
     let data = null;
 
-    try {
-        const res = await fetch(`/user/files/${SIDE_PROMPTS_FILE}`, {
-            method: 'GET',
-            credentials: 'include',
-            headers: getRequestHeaders(),
-        });
+    const text = await readUserDataFile(SIDE_PROMPTS_FILE);
+    if (text === null) {
+        // Missing -> create base
+        data = createBaseDoc();
+        await saveDoc(data);
+    } else {
+        const parsed = parseJsonOrNull(text);
 
-        if (!res.ok) {
-            // Missing -> create base
+        // If looks like old V1 -> migrate to V2
+        if (looksLikeV1(parsed)) {
+            console.log(`${MODULE_NAME}: ${translate('Migrating side prompts file from V1(type) to V2(triggers)', 'STMemoryBooks_MigratingSidePrompts')}`);
+            data = normalizeDoc(migrateV1toV2(parsed));
+            await saveDoc(data);
+        } else if (!validateSidePromptsFileV2(parsed)) {
+            // Validate as V2; if invalid keep a copy and generate base
+            const backupName = await backupUserDataFile(SIDE_PROMPTS_FILE, text);
+            console.warn(`${MODULE_NAME}: ${translate('Invalid side prompts file structure; recreating with built-ins', 'STMemoryBooks_InvalidSidePromptsFile')}. Backup: ${backupName}`);
             data = createBaseDoc();
             await saveDoc(data);
         } else {
-            const text = await res.text();
-            const parsed = JSON.parse(text);
-
-            // If looks like old V1 -> migrate to V2
-            if (looksLikeV1(parsed)) {
-                console.log(`${MODULE_NAME}: ${translate('Migrating side prompts file from V1(type) to V2(triggers)', 'STMemoryBooks_MigratingSidePrompts')}`);
-                    data = normalizeDoc(migrateV1toV2(parsed));
-                    await saveDoc(data);
-                } else {
-                // Validate as V2; if invalid generate base
-                if (!validateSidePromptsFileV2(parsed)) {
-                    console.warn(`${MODULE_NAME}: ${translate('Invalid side prompts file structure; recreating with built-ins', 'STMemoryBooks_InvalidSidePromptsFile')}`);
-                    data = createBaseDoc();
-                    await saveDoc(data);
-                } else {
-                    const beforeNormalize = JSON.stringify(parsed);
-                    data = normalizeDoc(parsed);
-                    // If version < 2 but passes V2 validation, bump version
-                    if (Number(data.version || 1) < 2) {
-                        data.version = 2;
-                    }
-                    if (JSON.stringify(data) !== beforeNormalize) await saveDoc(data);
-                }
+            const beforeNormalize = JSON.stringify(parsed);
+            data = normalizeDoc(parsed);
+            // If version < 2 but passes V2 validation, bump version
+            if (Number(data.version || 1) < 2) {
+                data.version = 2;
             }
+            if (JSON.stringify(data) !== beforeNormalize) await saveDoc(data);
         }
-    } catch (e) {
-        console.warn(`${MODULE_NAME}: ${translate('Error loading side prompts; creating base doc', 'STMemoryBooks_ErrorLoadingSidePrompts')}`, e);
-        data = createBaseDoc();
-        await saveDoc(data);
     }
 
     cachedDoc = data;

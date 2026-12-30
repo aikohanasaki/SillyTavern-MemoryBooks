@@ -9,6 +9,7 @@ import {
   SCHEMA,
 } from './constants.js';
 import { translate } from '../../../i18n.js';
+import { backupUserDataFile, parseJsonOrNull, readUserDataFile } from './userDataFile.js';
 import { getBuiltInArcPrompts, getDefaultArcPrompt } from './templatesArcPrompts.js';
 import {
   buildConsolidationPromptsExportData,
@@ -159,23 +160,16 @@ async function loadOverrides(settings = null) {
   let mustWrite = false;
   let data = null;
 
-  try {
-    const response = await fetch(`/user/files/${PROMPTS_FILE}`, {
-      method: 'GET',
-      credentials: 'include',
-      headers: getRequestHeaders(),
-    });
-    if (!response.ok) {
-      mustWrite = true;
-    } else {
-      const text = await response.text();
-      data = JSON.parse(text);
-      if (!validatePromptsFile(data)) {
-        mustWrite = true;
-      }
-    }
-  } catch {
+  const text = await readUserDataFile(PROMPTS_FILE);
+  if (text === null) {
     mustWrite = true;
+  } else {
+    data = parseJsonOrNull(text);
+    if (!validatePromptsFile(data)) {
+      const backupName = await backupUserDataFile(PROMPTS_FILE, text);
+      console.warn(`${MODULE_NAME}: Invalid consolidation prompts file; recreating with built-ins. Backup: ${backupName}`);
+      mustWrite = true;
+    }
   }
 
   if (mustWrite) {
@@ -526,9 +520,8 @@ export async function rebuildFromBuiltIns(options = {}) {
 
   // Optional backup of existing file (using current persisted doc)
   let backupName;
-  let existing = null;
+  const existing = await loadOverrides();
   try {
-    existing = await loadOverrides();
     if (backup && existing) {
       const base = String(PROMPTS_FILE || 'stmb-arc-prompts.json').replace(/\.json$/i, '');
       const ts = now.replace(/[:.]/g, '-');
