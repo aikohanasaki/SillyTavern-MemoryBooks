@@ -1149,12 +1149,17 @@ function scrollToMemoryBoundaryTarget() {
   }
 
   const targetElement = getRenderedMessageElement(targetId);
-  if (targetElement) {
-    targetElement.scrollIntoView({ behavior: "smooth", block: "start" });
+  const chatContainer = document.getElementById("chat");
+  if (targetElement && chatContainer) {
+    // Not scrollIntoView(): it also scrolls the page itself when it overflows.
+    const top =
+      chatContainer.scrollTop +
+      targetElement.getBoundingClientRect().top -
+      chatContainer.getBoundingClientRect().top;
+    chatContainer.scrollTo({ top, behavior: "smooth" });
     return;
   }
 
-  const chatContainer = document.getElementById("chat");
   if (chatContainer) {
     chatContainer.scrollTop = 0;
   }
