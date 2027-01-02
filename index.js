@@ -7286,7 +7286,7 @@ function updateLorebookStatusDisplay() {
     if (infoText) {
       const chatBoundLorebook = chat_metadata?.[METADATA_KEY] ?? null;
       infoText.innerHTML = chatBoundLorebook
-        ? __st_t_tag`Using chat-bound lorebook "<strong>${chatBoundLorebook}</strong>"`
+        ? __st_t_tag`Using chat-bound lorebook "<strong>${escapeHtml(chatBoundLorebook)}</strong>"`
         : translate(
             "No chat-bound lorebook. Memories will require lorebook selection.",
             "STMemoryBooks_NoChatBoundLorebook",
@@ -11683,7 +11683,7 @@ function setupSettingsEventListeners(popupInstance = currentPopupInstance) {
             const popupContent = `
                             <h4 data-i18n="STMemoryBooks_ManualLorebookSetupTitle">Manual Lorebook Setup</h4>
                             <div class="world_entry_form_control">
-                                <p data-i18n="STMemoryBooks_ManualLorebookSetupDesc1" data-i18n-params='{"name": "${chatBoundLorebook}"}'>You have a chat-bound lorebook "<strong>${chatBoundLorebook}</strong>".</p>
+                                <p data-i18n="STMemoryBooks_ManualLorebookSetupDesc1" data-i18n-params='${escapeHtml(JSON.stringify({ name: escapeHtml(chatBoundLorebook) }))}'>You have a chat-bound lorebook "<strong>${escapeHtml(chatBoundLorebook)}</strong>".</p>
                                 <p data-i18n="STMemoryBooks_ManualLorebookSetupDesc2">Would you like to use it for manual mode or select a different one?</p>
                             </div>
                         `;
