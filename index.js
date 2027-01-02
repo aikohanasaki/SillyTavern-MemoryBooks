@@ -7286,7 +7286,7 @@ function updateLorebookStatusDisplay() {
     if (infoText) {
       const chatBoundLorebook = chat_metadata?.[METADATA_KEY] ?? null;
       infoText.innerHTML = chatBoundLorebook
-        ? __st_t_tag`Using chat-bound lorebook "<strong>${chatBoundLorebook}</strong>"`
+        ? __st_t_tag`Using chat-bound lorebook "<strong>${escapeHtml(chatBoundLorebook)}</strong>"`
         : translate(
             "No chat-bound lorebook. Memories will require lorebook selection.",
             "STMemoryBooks_NoChatBoundLorebook",
